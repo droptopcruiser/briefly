@@ -15,6 +15,7 @@
  */
 
 import type { MigrationProfile } from "./types";
+import { dateFieldOf } from "./migration-cues";
 
 export interface DateCandidate {
   /** ISO YYYY-MM-DD. */
@@ -77,18 +78,6 @@ function sentences(text: string): string[] {
   return text.split(/(?<=[.!?])\s+|\n+/).map((s) => s.trim()).filter(Boolean);
 }
 
-/** Which slot itemKey a dated sentence is about, by keyword. */
-function itemKeyOf(s: string): string | null {
-  const t = s.toLowerCase();
-  if (/\blodge|lodgement|lodgment\b/.test(t)) return LODGEMENT_ITEM;
-  // A current visa's own end date ("visa ends 11 Jul 2026") — before the passport check.
-  if (/\bvisa (?:ends?|expir\w+|valid until)\b/.test(t)) return "current_visa_expiry";
-  if (/passport/.test(t)) return "passport_expiry";
-  if (/police|nzpc/.test(t)) return "police_cert_validity";
-  if (/medical|x-?ray|emedical/.test(t)) return "emedical_validity";
-  return null;
-}
-
 /**
  * Fill slot candidates from cited spans in the submission. Person is resolved by the
  * name mentioned in that span (matter for lodgement); an unnamed validity date fills
@@ -113,7 +102,11 @@ export function fillDatesFromText(
   let lastPerson: string | null = null;
 
   for (const s of sentences(submission)) {
-    let itemKey = itemKeyOf(s);
+    const field = dateFieldOf(s);
+    // A DOB span is owned by the birth-date field, which is NOT a board slot — it is a hard
+    // stop, never a passport/medical candidate and never inherited by CONTINUES.
+    if (field === "dob") { lastKey = null; lastPerson = null; continue; }
+    let itemKey: string | null = field;
     let personId: string | null = null;
     // A visa line often carries TWO dates ("entered 11 Jan, visa ends 11 Jul") — take the
     // one after the end-cue, not the first (entry) date.

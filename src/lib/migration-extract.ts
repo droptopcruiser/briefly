@@ -26,6 +26,10 @@ import type {
   MigrationProfile, MigrationStream, Applicant, Sponsor, Employer,
   ExtractedField, Gap, TimelineEvent, ApplicantLocation,
 } from "./types";
+// Location & nationality live in the ONE cue table; re-exported here under their old names
+// so existing callers keep working while there is a single source of truth for the cues.
+import { locationOf, nationalityOf } from "./migration-cues";
+export { locationOf as locationFromText, nationalityOf as nationalityFromText } from "./migration-cues";
 
 export interface MigrationExtraction {
   /** Stream may be UNSET when the signal is weak (rule 7) — we never assume "partner".
@@ -39,10 +43,6 @@ export interface MigrationExtraction {
 const NAME = "[A-Z][a-z]+(?:\\s+[A-Z][a-z]+){1,2}";
 const COMPANY = "[A-Z][A-Za-z0-9&.'-]*(?:\\s+[A-Z0-9][A-Za-z0-9&.'-]*)*\\s+(?:Ltd|Limited|Inc|Incorporated|Pty|Company|Co\\.)";
 
-const NZ_PLACES = [
-  "new zealand", "auckland", "wellington", "christchurch", "hamilton",
-  "tauranga", "dunedin", "napier", "palmerston north", "queenstown",
-];
 const NZ_STATUS = /\b(nz citizen|new zealand citizen|kiwi citizen|citizen of new zealand|permanent resident|\bpr\b|\bresident\b)\b/i;
 
 export function sentences(text: string): string[] {
@@ -57,21 +57,6 @@ function firstName(full: string): string {
 function mentions(sentence: string, full: string): boolean {
   const fn = firstName(full).replace(/[^A-Za-z]/g, "");
   return new RegExp(`\\b${fn}(?:'s)?\\b`, "i").test(sentence) || sentence.toLowerCase().includes(full.toLowerCase());
-}
-
-export function locationFromText(ctx: string): ApplicantLocation {
-  // A PRESENT-location cue only. "stay in New Zealand" / "move to NZ" are intent, not a
-  // current location, and must not prove onshore — better unknown than a false citation.
-  const m = ctx.match(/\b(?:currently|now|already|based|living|located|residing)\s+(?:in|at)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)/i);
-  if (!m) return "unknown";
-  const place = m[1].toLowerCase();
-  if (NZ_PLACES.some((p) => place.includes(p))) return "onshore";
-  return "offshore"; // a named non-NZ place
-}
-
-/** Nationality from a "<X> passport" or "nationality: X" phrase, or null. */
-export function nationalityFromText(s: string): string | null {
-  return s.match(/\b([A-Z][a-z]+)\s+passport\b/)?.[1] ?? s.match(/\bnationality[:\s]+([A-Z][a-z]+)/i)?.[1] ?? null;
 }
 
 function detectStream(text: string): { stream?: MigrationStream } {
@@ -185,18 +170,16 @@ export function extractMigration(submission: string, forceStream?: MigrationStre
   // ── Rules 8/9: bind per-person attributes from that person's own sentences ───
   for (const a of applicants) {
     const ctx = segs.filter((s) => mentions(s, a.fullName));
-    // Nationality — ONLY from a sentence that actually states "<X> passport" or a
-    // nationality; the source is that exact sentence, never a nearby first mention.
-    const natSent = ctx.find((s) => /\b[A-Z][a-z]+\s+passport\b/.test(s) || /\bnationality[:\s]/i.test(s));
-    const nat = natSent
-      ? (natSent.match(/\b([A-Z][a-z]+)\s+passport\b/)?.[1] ?? natSent.match(/\bnationality[:\s]+([A-Z][a-z]+)/)?.[1])
-      : undefined;
+    // Nationality — ONLY via the shared cue ("<X> passport" / "nationality: X"); the source
+    // is that exact sentence, never a nearby first mention.
+    const natSent = ctx.find((s) => nationalityOf(s) !== null);
+    const nat = natSent ? nationalityOf(natSent) : null;
     if (nat) { a.nationality = nat; facts.push({ key: `${a.id}_nationality`, label: "Nationality", value: nat, present: true, source: natSent ?? null, personId: a.id }); }
     // Location — the first sentence with a present-location cue is both the value and
     // the source; intent sentences ("stay in NZ") yield nothing.
     let loc: ApplicantLocation = "unknown";
     let locSent: string | undefined;
-    for (const s of ctx) { const l = locationFromText(s); if (l !== "unknown") { loc = l; locSent = s; break; } }
+    for (const s of ctx) { const l = locationOf(s); if (l !== "unknown") { loc = l; locSent = s; break; } }
     if (loc !== "unknown") { a.location = loc; facts.push({ key: `${a.id}_location`, label: "Location", value: loc, present: true, source: locSent ?? null, personId: a.id }); }
     const pno = ctx.join(" ").match(/passport (?:no\.?|number)[:\s#]*([A-Z0-9]{5,})/i)?.[1];
     if (pno) a.passportNo = pno;
