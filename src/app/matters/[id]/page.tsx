@@ -806,7 +806,16 @@ async function RecordPanel({ matter, timezone }: { matter: Matter; timezone: str
                 <div key={i} className={`rounded-lg border p-4 ${g.party ? "border-border bg-surface" : "border-awaiting/40 bg-awaiting-soft"}`}>
                   <div className={`text-sm font-medium ${g.party ? "" : "text-awaiting"}`}>{who(g.party)}</div>
                   <ul className="mt-1.5 space-y-1 text-sm text-foreground/85">
-                    {g.items.map((gap) => <li key={gap.key}>· {gap.label}</li>)}
+                    {g.items.map((gap) => (
+                      <li key={gap.key} className="flex items-center justify-between gap-2">
+                        <span>· {gap.label}</span>
+                        {/* Attach straight onto this person + item — binds without guessing,
+                            and a dated identity doc is read on attach. */}
+                        {gap.kind === "document" && g.party && g.party.kind !== "matter" ? (
+                          <DocumentUpload matterId={matter.id} personId={g.party.id} itemKey={gap.key} label="Attach" />
+                        ) : null}
+                      </li>
+                    ))}
                   </ul>
                 </div>
               ))}

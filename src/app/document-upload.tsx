@@ -26,12 +26,29 @@ import {
 } from "@/app/document-actions";
 import type { PendingDocFact, DocumentStatus } from "@/lib/documents";
 
-/** Attach a PDF to the matter. Uploads through the server action, then refreshes. */
-export function DocumentUpload({ matterId }: { matterId: string }) {
+/**
+ * Attach a PDF to the matter. When `personId` + `itemKey` are given (an outstanding item
+ * on a specific person), the file binds to exactly that person + item — no name-match
+ * guessing, no Unassigned, and a dated identity doc is read on attach so its facts write
+ * the person record without a separate Confirm. Without them it's the general attach that
+ * infers the binding from the file name.
+ */
+export function DocumentUpload({
+  matterId,
+  personId,
+  itemKey,
+  label,
+}: {
+  matterId: string;
+  personId?: string;
+  itemKey?: string;
+  label?: string;
+}) {
   const router = useRouter();
   const inputRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const scoped = !!(personId && itemKey);
 
   async function onChange(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -41,6 +58,8 @@ export function DocumentUpload({ matterId }: { matterId: string }) {
     try {
       const fd = new FormData();
       fd.set("file", file);
+      if (personId) fd.set("personId", personId);
+      if (itemKey) fd.set("itemKey", itemKey);
       const res = await uploadMatterDocument(matterId, fd);
       if (!res.ok) {
         setError(res.error ?? "Upload failed.");
@@ -54,15 +73,21 @@ export function DocumentUpload({ matterId }: { matterId: string }) {
   }
 
   return (
-    <div className="space-y-1.5">
-      <label className="btn-control inline-flex w-fit cursor-pointer items-center gap-1.5 rounded-md px-3 py-1.5 text-sm">
+    <div className={scoped ? "inline-block" : "space-y-1.5"}>
+      <label
+        className={
+          scoped
+            ? "inline-flex w-fit cursor-pointer items-center gap-1 rounded-md border border-border px-2 py-0.5 text-xs text-muted transition-colors hover:bg-inset hover:text-foreground"
+            : "btn-control inline-flex w-fit cursor-pointer items-center gap-1.5 rounded-md px-3 py-1.5 text-sm"
+        }
+      >
         {busy ? (
           <>
-            <Spinner /> Uploading…
+            <Spinner /> {scoped ? "…" : "Uploading…"}
           </>
         ) : (
           <>
-            <span aria-hidden="true">＋</span> Attach a PDF
+            <span aria-hidden="true">＋</span> {label ?? "Attach a PDF"}
           </>
         )}
         <input
