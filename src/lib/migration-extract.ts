@@ -45,7 +45,7 @@ const NZ_PLACES = [
 ];
 const NZ_STATUS = /\b(nz citizen|new zealand citizen|kiwi citizen|citizen of new zealand|permanent resident|\bpr\b|\bresident\b)\b/i;
 
-function sentences(text: string): string[] {
+export function sentences(text: string): string[] {
   return text.split(/(?<=[.!?])\s+|\n+/).map((s) => s.trim()).filter(Boolean);
 }
 
@@ -59,7 +59,7 @@ function mentions(sentence: string, full: string): boolean {
   return new RegExp(`\\b${fn}(?:'s)?\\b`, "i").test(sentence) || sentence.toLowerCase().includes(full.toLowerCase());
 }
 
-function locationFromText(ctx: string): ApplicantLocation {
+export function locationFromText(ctx: string): ApplicantLocation {
   // A PRESENT-location cue only. "stay in New Zealand" / "move to NZ" are intent, not a
   // current location, and must not prove onshore — better unknown than a false citation.
   const m = ctx.match(/\b(?:currently|now|already|based|living|located|residing)\s+(?:in|at)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)/i);
@@ -67,6 +67,11 @@ function locationFromText(ctx: string): ApplicantLocation {
   const place = m[1].toLowerCase();
   if (NZ_PLACES.some((p) => place.includes(p))) return "onshore";
   return "offshore"; // a named non-NZ place
+}
+
+/** Nationality from a "<X> passport" or "nationality: X" phrase, or null. */
+export function nationalityFromText(s: string): string | null {
+  return s.match(/\b([A-Z][a-z]+)\s+passport\b/)?.[1] ?? s.match(/\bnationality[:\s]+([A-Z][a-z]+)/i)?.[1] ?? null;
 }
 
 function detectStream(text: string): { stream?: MigrationStream } {

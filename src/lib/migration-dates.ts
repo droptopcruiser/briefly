@@ -50,7 +50,7 @@ export function slotValue(slot: MigrationDateSlot): string | null {
   return st.state === "set" || st.state === "resolved" ? st.value : null;
 }
 
-const VALIDITY_ITEMS = new Set(["passport_expiry", "police_cert_validity", "emedical_validity"]);
+const VALIDITY_ITEMS = new Set(["passport_expiry", "police_cert_validity", "emedical_validity", "current_visa_expiry"]);
 const LODGEMENT_ITEM = "lodgement_target";
 
 const MONTHS: Record<string, number> = {
@@ -81,6 +81,8 @@ function sentences(text: string): string[] {
 function itemKeyOf(s: string): string | null {
   const t = s.toLowerCase();
   if (/\blodge|lodgement|lodgment\b/.test(t)) return LODGEMENT_ITEM;
+  // A current visa's own end date ("visa ends 11 Jul 2026") — before the passport check.
+  if (/\bvisa (?:ends?|expir\w+|valid until)\b/.test(t)) return "current_visa_expiry";
   if (/passport/.test(t)) return "passport_expiry";
   if (/police|nzpc/.test(t)) return "police_cert_validity";
   if (/medical|x-?ray|emedical/.test(t)) return "emedical_validity";
@@ -106,15 +108,21 @@ export function fillDatesFromText(
   // A second date about the SAME item in a follow-on sentence ("Also seeing 14 March
   // 2031 on another copy, not sure which is right.") continues the previous dated item,
   // so it lands on the same slot — that's how a conflict gets detected from real prose.
-  const CONTINUES = /\b(?:also|another copy|other copy|on another|not sure which|the other one)\b/i;
+  const CONTINUES = /\b(?:also|another|other copy|on another|not sure which|the other one|(?:scanned|another) copy|copy (?:that )?looks like|looks like|scanned|second)\b/i;
   let lastKey: string | null = null;
   let lastPerson: string | null = null;
 
   for (const s of sentences(submission)) {
-    const iso = parseDate(s);
-    if (!iso) continue;
     let itemKey = itemKeyOf(s);
     let personId: string | null = null;
+    // A visa line often carries TWO dates ("entered 11 Jan, visa ends 11 Jul") — take the
+    // one after the end-cue, not the first (entry) date.
+    let iso = parseDate(s);
+    if (itemKey === "current_visa_expiry") {
+      const m = s.match(/(?:ends?|expir\w+|valid until|until)\s+(?:on\s+)?(.+)$/i);
+      if (m) { const e = parseDate(m[1]); if (e) iso = e; }
+    }
+    if (!iso) continue;
 
     if (!itemKey) {
       if (lastKey && lastPerson && CONTINUES.test(s)) {
@@ -208,7 +216,7 @@ export function staleSlotKeys(slots: MigrationDateSlot[]): Set<string> {
 }
 
 const SHORT: Record<string, string> = {
-  passport_expiry: "passport", police_cert_validity: "NZPC", emedical_validity: "medical",
+  passport_expiry: "passport", police_cert_validity: "NZPC", emedical_validity: "medical", current_visa_expiry: "visa",
 };
 
 export interface StripSeg { label: string; value: string | null; conflict: boolean; stale: boolean }
@@ -231,7 +239,7 @@ export function datesStrip(profile: MigrationProfile, slots: MigrationDateSlot[]
   const out: (StripSeg | null)[] = [seg(find(LODGEMENT_ITEM, "matter"), "Lodge")];
   for (const a of profile.applicants) {
     const first = a.fullName.trim().split(/\s+/)[0];
-    for (const k of ["emedical_validity", "police_cert_validity", "passport_expiry"]) {
+    for (const k of ["emedical_validity", "police_cert_validity", "passport_expiry", "current_visa_expiry"]) {
       out.push(seg(find(k, a.id), `${first} ${SHORT[k]}`));
     }
   }
