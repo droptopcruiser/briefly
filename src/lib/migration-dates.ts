@@ -15,7 +15,7 @@
  */
 
 import type { MigrationProfile } from "./types";
-import { dateFieldOf } from "./migration-cues";
+import { dateFieldOf, bindPersonInSpan } from "./migration-cues";
 
 export interface DateCandidate {
   /** ISO YYYY-MM-DD. */
@@ -89,9 +89,9 @@ export function fillDatesFromText(
   profile: MigrationProfile,
 ): MigrationDateSlot[] {
   const out = slots.map((s) => ({ ...s, candidates: [...s.candidates] }));
-  const named: { id: string; first: string }[] = [
-    ...profile.applicants.map((a) => ({ id: a.id, first: a.fullName.trim().split(/\s+/)[0] })),
-    ...(profile.sponsor ? [{ id: profile.sponsor.id, first: profile.sponsor.fullName.trim().split(/\s+/)[0] }] : []),
+  const named = [
+    ...profile.applicants.map((a) => ({ id: a.id, fullName: a.fullName })),
+    ...(profile.sponsor ? [{ id: profile.sponsor.id, fullName: profile.sponsor.fullName }] : []),
   ];
 
   // A second date about the SAME item in a follow-on sentence ("Also seeing 14 March
@@ -122,15 +122,14 @@ export function fillDatesFromText(
         itemKey = lastKey;
         personId = lastPerson;
       } else continue;
+    } else if (itemKey === LODGEMENT_ITEM) {
+      personId = "matter";
     } else {
-      personId = itemKey === LODGEMENT_ITEM ? "matter" : null;
-      if (!personId) {
-        const hits = named.filter((n) => new RegExp(`\\b${n.first}(?:'s)?\\b`, "i").test(s));
-        if (hits.length === 1) personId = hits[0].id; // exactly one named party, else leave unfilled
-      }
-      // A validity date with no named party in a SINGLE-applicant matter is the
-      // applicant's — "My passport …", "Medical done …" bind to the sole applicant
-      // (no ambiguity). In a family (2+ applicants) it stays unfilled: unset > wrong.
+      // The ONE person-binding rule: name in the span, else pronoun iff one applicant,
+      // else Unassigned (never the principal). A lone-applicant validity date with no
+      // name/pronoun still binds to that sole applicant — unambiguous; a family (2+)
+      // stays unfilled. unset > wrong.
+      personId = bindPersonInSpan(s, named, profile.applicants.length);
       if (!personId && VALIDITY_ITEMS.has(itemKey) && profile.applicants.length === 1) {
         personId = profile.applicants[0].id;
       }

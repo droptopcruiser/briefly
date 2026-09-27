@@ -1,4 +1,4 @@
-import type { ApplicantLocation } from "./types";
+import type { ApplicantLocation, MigrationStream } from "./types";
 
 /**
  * THE cue table — one source of truth for "a date/attribute is owned by the words next to
@@ -65,4 +65,110 @@ export function locationOf(span: string): ApplicantLocation {
 /** Nationality from a "<X> passport" or "nationality: X" phrase, or null. */
 export function nationalityOf(span: string): string | null {
   return span.match(/\b([A-Z][a-z]+)\s+passport\b/)?.[1] ?? span.match(/\bnationality[:\s]+([A-Z][a-z]+)/i)?.[1] ?? null;
+}
+
+// ── Party cues — WHO is in the file, from the words. Same table, same discipline ───────
+// NAME is case-sensitive on purpose: an `i` flag lets a cue swallow trailing lowercase
+// words ("Mei is a…" would capture "Mei is a"). Capitalised runs of 1–3 words only.
+export const NAME = "[A-Z][a-z]+(?:\\s+[A-Z][a-z]+){0,2}";
+const COMPANY = "[A-Z][A-Za-z0-9&.'-]*(?:\\s+[A-Z0-9][A-Za-z0-9&.'-]*)*\\s+(?:Ltd|Limited|Inc|Incorporated|Pty|Company|Co\\.)";
+
+/** The principal applicant's name — self-intro or an explicit worker/applicant cue. */
+export function principalNameOf(text: string): string | null {
+  return (
+    text.match(new RegExp(`\\bI['’]?\\s?a?m\\s+(${NAME})`))?.[1] ??
+    text.match(new RegExp(`\\b[Mm]y name is\\s+(${NAME})`))?.[1] ??
+    text.match(new RegExp(`\\b(?:[Ww]orker|[Aa]pplicant|[Pp]rincipal applicant)[:\\s]+(${NAME})`))?.[1] ??
+    text.match(new RegExp(`\\b(${NAME}),?\\s+here\\b`))?.[1] ??
+    text.match(new RegExp(`\\b(?:This is|It'?s)\\s+(${NAME})`))?.[1] ??
+    null
+  );
+}
+
+/** A named spouse/partner ("my husband/wife/partner X"), or null. */
+export function spouseNameOf(text: string): string | null {
+  return text.match(new RegExp(`\\b[Mm]y (?:husband|wife|partner)\\s+(${NAME})`))?.[1] ?? null;
+}
+
+/** Named children ("our son/daughter/child/kid X"). */
+export function childNamesOf(text: string): string[] {
+  return [...text.matchAll(new RegExp(`\\b[Oo]ur (?:son|daughter|child|kid)\\s+(${NAME})`, "g"))].map((m) => m[1]);
+}
+
+/** A named employer company (job offer / employer cue, else any Ltd), or null. */
+export function employerNameOf(text: string): string | null {
+  const m =
+    text.match(new RegExp(`\\b(?:[Jj]ob offer from|[Oo]ffer from|[Ee]mployer|[Ww]ork for|[Ee]mployed by)\\s+(${COMPANY})`)) ??
+    text.match(new RegExp(`\\b(${COMPANY})`));
+  return m?.[1]?.trim() ?? null;
+}
+
+/** In a person's own sentences: are they applying (an applicant), or the NZ side (sponsor)? */
+export function isApplyingCue(ctx: string): boolean {
+  return /\b(also apply|is applying|are applying|will apply|include (?:him|her|them)|joint)\b/i.test(ctx);
+}
+/** Explicit "not applying" / sponsor signal — this person is NOT an applicant. */
+export function notApplyingCue(ctx: string): boolean {
+  return /\b(not applying|isn'?t applying|won'?t apply|not part of (?:this|the) application|is (?:the|our|my) sponsor|sponsoring)\b/i.test(ctx);
+}
+/** NZ status → sponsor.status ("nz_citizen" | "resident"), or undefined. */
+export function nzStatusOf(ctx: string): "nz_citizen" | "resident" | undefined {
+  if (/\b(nz citizen|new zealand citizen|kiwi citizen|citizen of new zealand)\b/i.test(ctx)) return "nz_citizen";
+  if (/\b(permanent resident|\bpr\b|\bresident\b)\b/i.test(ctx)) return "resident";
+  return undefined;
+}
+export const NZ_STATUS = /\b(nz citizen|new zealand citizen|kiwi citizen|citizen of new zealand|permanent resident|\bpr\b|\bresident\b)\b/i;
+
+// ── Routing cues — WHICH book, and why. classifyMigration is a thin caller of this ────
+/** Purchase / conveyancing signals — presence blocks an immigration guess. */
+export const PURCHASE = /\b(conveyanc\w*|settlement date|sale and purchase|\bLIM\b|property (?:purchase|sale)|\bvendor\b|first home|buying (?:a|an|the|our|my|in|at)\b)\b/i;
+
+/** Stream cues, each with the phrase to show. Order = tie-break within one stream. */
+export const STREAM_CUES: { stream: MigrationStream; re: RegExp; cue: string }[] = [
+  { stream: "partner", re: /partner of a new zealander/i, cue: "“Partner of a New Zealander”" },
+  { stream: "partner", re: /\bpartnership\b|my (?:husband|wife|partner)\b/i, cue: "a partnership (spouse named)" },
+  { stream: "aewv", re: /\baewv\b|accredited employer|job (?:offer|check|token)/i, cue: "AEWV / a job offer" },
+  { stream: "student", re: /student visa|confirmation of enrolment|\bcoe\b/i, cue: "a student visa" },
+  { stream: "resident", re: /resident visa|residence/i, cue: "residence" },
+  { stream: "visitor", re: /visitor visa/i, cue: "a visitor visa" },
+];
+
+/** Streams the writer explicitly told us to drop ("ignore the AEWV", "not doing student").
+ *  This is the row that lets "Partner of a New Zealander … ignore AEWV" route to partner. */
+export function ignoredStreams(text: string): MigrationStream[] {
+  const out: MigrationStream[] = [];
+  const re = /\b(?:ignore|forget|disregard|scrap|not doing|don'?t (?:treat|do|need)|no longer)\s+(?:the\s+)?(?:previous\s+|old\s+|earlier\s+|prior\s+)?(aewv|partner(?:ship)?|student|resident(?:ce)?|visitor|work visa|job (?:offer|check))/gi;
+  for (const m of text.matchAll(re)) {
+    const w = m[1].toLowerCase();
+    if (w.startsWith("aewv") || w.startsWith("work") || w.startsWith("job")) out.push("aewv");
+    else if (w.startsWith("partner")) out.push("partner");
+    else if (w.startsWith("student")) out.push("student");
+    else if (w.startsWith("resident")) out.push("resident");
+    else if (w.startsWith("visitor")) out.push("visitor");
+  }
+  return [...new Set(out)];
+}
+
+// ── Person binding — cue → WHICH person. "Name in the span, or Unassigned." ────────────
+export interface NamedParty { id: string; fullName: string }
+
+/**
+ * The one person-binding rule for a dated/attributed span:
+ *   1. a party NAMED in the span wins (first/last name);
+ *   2. a lone pronoun ("he/she/they") binds ONLY when exactly one applicant exists;
+ *   3. otherwise null — Unassigned. Never default to the principal.
+ * `applicantCount` is how many APPLICANTS (not sponsor/employer) the file has, so a
+ * pronoun in a family file (2+) stays Unassigned rather than guessing.
+ */
+export function bindPersonInSpan(span: string, people: NamedParty[], applicantCount: number): string | null {
+  const named = people.filter((p) => {
+    const first = p.fullName.trim().split(/\s+/)[0].replace(/[^A-Za-z]/g, "");
+    return first && new RegExp(`\\b${first}(?:'s)?\\b`, "i").test(span);
+  });
+  if (named.length === 1) return named[0].id;
+  if (named.length > 1) return null; // two people named in one span → ambiguous
+  if (applicantCount === 1 && /\b(he|she|they|his|her|their|him|them|i|me|my|mine)\b/i.test(span)) {
+    return people.find((p) => p.id === "a1")?.id ?? null; // the sole applicant (author or pronoun)
+  }
+  return null;
 }

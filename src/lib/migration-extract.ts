@@ -28,7 +28,10 @@ import type {
 } from "./types";
 // Location & nationality live in the ONE cue table; re-exported here under their old names
 // so existing callers keep working while there is a single source of truth for the cues.
-import { locationOf, nationalityOf } from "./migration-cues";
+import {
+  locationOf, nationalityOf, principalNameOf, spouseNameOf, childNamesOf, employerNameOf,
+  isApplyingCue, notApplyingCue, nzStatusOf, NZ_STATUS,
+} from "./migration-cues";
 export { locationOf as locationFromText, nationalityOf as nationalityFromText } from "./migration-cues";
 
 export interface MigrationExtraction {
@@ -39,11 +42,6 @@ export interface MigrationExtraction {
   gaps: Gap[];
   dates: TimelineEvent[];
 }
-
-const NAME = "[A-Z][a-z]+(?:\\s+[A-Z][a-z]+){1,2}";
-const COMPANY = "[A-Z][A-Za-z0-9&.'-]*(?:\\s+[A-Z0-9][A-Za-z0-9&.'-]*)*\\s+(?:Ltd|Limited|Inc|Incorporated|Pty|Company|Co\\.)";
-
-const NZ_STATUS = /\b(nz citizen|new zealand citizen|kiwi citizen|citizen of new zealand|permanent resident|\bpr\b|\bresident\b)\b/i;
 
 export function sentences(text: string): string[] {
   return text.split(/(?<=[.!?])\s+|\n+/).map((s) => s.trim()).filter(Boolean);
@@ -109,62 +107,40 @@ export function extractMigration(submission: string, forceStream?: MigrationStre
   // another book never leaves a sponsor- or employer-shaped party without a cue for it.
   const stream = forceStream ?? detectStream(text).stream;
 
-  // ── Rule 1/2: build parties from cues, principal first ──────────────────────
-  // Principal: first-person self, or an explicit worker/applicant cue.
-  // NB: no `i` flag on these cue regexes — the NAME pattern is case-sensitive on purpose
-  // (an `i` flag lets it swallow following lowercase words like "is a NZ citizen").
-  const principalName =
-    text.match(new RegExp(`\\bI['’]?\\s?a?m\\s+(${NAME})`))?.[1] ??
-    text.match(new RegExp(`\\b[Mm]y name is\\s+(${NAME})`))?.[1] ??
-    text.match(new RegExp(`\\b(?:[Ww]orker|[Aa]pplicant|[Pp]rincipal applicant)\\s+(${NAME})`))?.[1] ??
-    // "Luqman Faisal here, …" / "This is Luqman Faisal" — common real-world openers.
-    text.match(new RegExp(`\\b(${NAME}),?\\s+here\\b`))?.[1] ??
-    text.match(new RegExp(`\\b(?:This is|It'?s)\\s+(${NAME})`))?.[1] ??
-    null;
+  // ── Rule 1/2: build parties from the shared cue table, principal first ──────
+  const principalName = principalNameOf(text);
   if (principalName) {
     applicants.push({ id: "a1", role: "principal", fullName: principalName, location: "unknown" });
   }
 
-  // Spouse: NZ side → sponsor; explicitly applying → partner applicant; else (partner
-  // stream) → sponsor, since a "Partner of a New Zealander" matter's other adult is the
-  // NZ partner. Never placed in applicants without an applying signal (rule 2/5).
+  // Spouse: NZ side / "not applying" → sponsor; explicitly applying → partner applicant.
   // Sponsor/partner only exist on the partner stream — on AEWV/Student a named spouse is
   // NOT a party (no sponsor-shaped leftover after a Move).
-  const spouse = stream === "partner" ? text.match(new RegExp(`\\b[Mm]y (?:husband|wife|partner)\\s+(${NAME})`)) : null;
-  if (spouse) {
-    const spouseName = spouse[1];
+  const spouseName = stream === "partner" ? spouseNameOf(text) : null;
+  if (spouseName) {
     const spouseCtx = segs.filter((s) => mentions(s, spouseName)).join(" ");
-    const applying = /\b(also apply|is applying|are applying|will apply|include (?:him|her|them)|joint)\b/i.test(spouseCtx);
     const nz = NZ_STATUS.test(spouseCtx);
-    if (applying && !nz) {
+    if (isApplyingCue(spouseCtx) && !nz && !notApplyingCue(spouseCtx)) {
       applicants.push({ id: `a${applicants.length + 1}`, role: "partner", fullName: spouseName, location: "unknown" });
     } else {
-      const status = /\b(nz citizen|new zealand citizen|kiwi citizen)\b/i.test(spouseCtx)
-        ? "nz_citizen"
-        : /\b(permanent resident|\bpr\b|\bresident\b)\b/i.test(spouseCtx) ? "resident" : undefined;
-      sponsor = { id: "sp", fullName: spouseName, status };
+      sponsor = { id: "sp", fullName: spouseName, status: nzStatusOf(spouseCtx) };
     }
   }
 
   // Children: only when named (rule 6).
-  const childRe = new RegExp(`\\b[Oo]ur (?:son|daughter|child|kid)\\s+(${NAME})`, "g");
-  let namedChild = false;
-  for (const m of text.matchAll(childRe)) {
-    namedChild = true;
-    applicants.push({ id: `a${applicants.length + 1}`, role: "child", fullName: m[1], location: "unknown" });
+  const childNames = childNamesOf(text);
+  for (const name of childNames) {
+    applicants.push({ id: `a${applicants.length + 1}`, role: "child", fullName: name, location: "unknown" });
   }
   // "two kids/children" with no names → matter-level gap, no fake applicants.
-  if (/\b(two|three|four|\d+)\s+(?:kids|children|dependents?)\b/i.test(text) && !namedChild) {
+  if (/\b(two|three|four|\d+)\s+(?:kids|children|dependents?)\b/i.test(text) && !childNames.length) {
     gaps.push({ key: "dependents_not_identified", label: "Dependants not identified", kind: "field", reason: "Children mentioned but not named — identify each to scope their documents." });
   }
 
-  // Employer (AEWV): job offer / employer cue.
   // Employer only exists on AEWV, and only when one is actually named.
-  const emp = stream === "aewv"
-    ? (text.match(new RegExp(`\\b(?:[Jj]ob offer from|[Oo]ffer from|[Ee]mployer|[Ww]ork for|[Ee]mployed by)\\s+(${COMPANY})`)) ?? text.match(new RegExp(`\\b(${COMPANY})`)))
-    : null;
-  if (emp) {
-    employer = { id: "emp", legalName: emp[1].trim(), accreditationStatus: "unknown" };
+  const empName = stream === "aewv" ? employerNameOf(text) : null;
+  if (empName) {
+    employer = { id: "emp", legalName: empName, accreditationStatus: "unknown" };
   }
 
   // ── Rules 8/9: bind per-person attributes from that person's own sentences ───

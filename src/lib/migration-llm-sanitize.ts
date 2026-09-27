@@ -1,5 +1,6 @@
 import type { MigrationStream, Applicant, Sponsor, Employer, ExtractedField, ApplicantLocation, ApplicantRole } from "./types";
 import type { MigrationExtraction } from "./migration-extract";
+import { notApplyingCue, isApplyingCue, nzStatusOf, spouseNameOf } from "./migration-cues";
 
 /**
  * The BARS — the pure guard that turns raw Haiku output into a trustworthy migration
@@ -37,13 +38,39 @@ function isQuoted(source: string | null | undefined, submission: string): boolea
 function toRole(r: string): ApplicantRole {
   return (["principal", "partner", "child", "dependent"].includes(r) ? r : "dependent") as ApplicantRole;
 }
+/** Is this person's name actually in the email? A name that isn't was invented — drop it. */
+function nameInText(full: string, submission: string): boolean {
+  const first = full.trim().split(/\s+/)[0]?.replace(/[^A-Za-z]/g, "") ?? "";
+  return first.length > 1 && new RegExp(`\\b${first}\\b`, "i").test(submission);
+}
+/** The person's own sentences, joined — the context the shared party cues read. */
+function ctxOf(full: string, submission: string): string {
+  const first = full.trim().split(/\s+/)[0]?.replace(/[^A-Za-z]/g, "") ?? "";
+  if (!first) return "";
+  const re = new RegExp(`\\b${first}(?:'s)?\\b`, "i");
+  return submission.split(/(?<=[.!?])\s+|\n+/).filter((s) => re.test(s)).join(" ");
+}
 
 export function sanitizeLlm(data: LlmOut, submission: string, stream: MigrationStream): MigrationExtraction {
   const applicants: Applicant[] = [];
   const facts: ExtractedField[] = [];
 
+  // A person the text explicitly marks "not applying"/NZ-side belongs in sponsor, not
+  // applicants — collected here and reconciled below, so Haiku can't grow the applicant list.
+  const demotedSponsors: { name: string; status?: "nz_citizen" | "resident" }[] = [];
+
   for (const a of data.applicants ?? []) {
     if (!a.full_name?.trim()) continue;
+    // Source-verify the PERSON, not just their attributes: a name absent from the email
+    // was invented (Mei's phantom fourth applicant) — drop it.
+    if (!nameInText(a.full_name, submission)) continue;
+    // A non-principal the text says isn't applying is the sponsor (partner stream), never
+    // an applicant — via the shared cues, so both doors agree.
+    const ctx = ctxOf(a.full_name, submission);
+    if (applicants.length > 0 && stream === "partner" && (notApplyingCue(ctx) || (nzStatusOf(ctx) && !isApplyingCue(ctx)))) {
+      demotedSponsors.push({ name: a.full_name.trim(), status: nzStatusOf(ctx) });
+      continue;
+    }
     const id = `a${applicants.length + 1}`;
     const hasPrincipal = applicants.some((x) => x.role === "principal");
     let role: ApplicantRole = toRole(a.role);
@@ -69,10 +96,29 @@ export function sanitizeLlm(data: LlmOut, submission: string, stream: MigrationS
   }
 
   let sponsor: Sponsor | null = null;
-  if (stream === "partner" && data.sponsor?.full_name?.trim()) {
-    const status = data.sponsor.status === "nz_citizen" || data.sponsor.status === "resident" ? data.sponsor.status : undefined;
-    sponsor = { id: "sp", fullName: data.sponsor.full_name.trim(), ...(status ? { status } : {}) };
-    if (status) facts.push({ key: "sp_status", label: "Sponsor status", value: status, present: true, source: null, personId: "sp" });
+  if (stream === "partner") {
+    // Sponsor identity, in order of trust: Haiku's own sponsor (name must be in the email),
+    // then a person Haiku listed as an applicant but the text marks not-applying, then the
+    // deterministic spouse cue. So "my husband Daniel, the NZ citizen" is never dropped.
+    let name: string | undefined;
+    let status: "nz_citizen" | "resident" | undefined;
+    if (data.sponsor?.full_name?.trim() && nameInText(data.sponsor.full_name, submission)) {
+      name = data.sponsor.full_name.trim();
+      status = data.sponsor.status === "nz_citizen" || data.sponsor.status === "resident" ? data.sponsor.status : nzStatusOf(ctxOf(name, submission));
+    } else if (demotedSponsors.length) {
+      name = demotedSponsors[0].name;
+      status = demotedSponsors[0].status;
+    } else {
+      const spouse = spouseNameOf(submission);
+      if (spouse && !applicants.some((x) => x.fullName === spouse)) {
+        name = spouse;
+        status = nzStatusOf(ctxOf(spouse, submission));
+      }
+    }
+    if (name) {
+      sponsor = { id: "sp", fullName: name, ...(status ? { status } : {}) };
+      if (status) facts.push({ key: "sp_status", label: "Sponsor status", value: status, present: true, source: null, personId: "sp" });
+    }
   }
 
   let employer: Employer | null = null;
