@@ -8,6 +8,7 @@ import { getBook } from "./migration-books";
 import { buildMigrationGaps } from "./migration-gaps";
 import { buildMigrationChase } from "./migration-chase";
 import { classifyMigration } from "./migration-classify";
+import { textFlagGaps } from "./migration-cues";
 import { STREAM_LABEL, principalApplicant } from "./migration";
 import type {
   Rubric,
@@ -462,7 +463,13 @@ export async function augmentWithMigration(
     );
   }
 
-  const gaps = buildMigrationGaps(book, migration, submission).gaps;
+  // Book gaps (documents/dates/facts) PLUS the text-driven flags — character issue, unnamed
+  // dependants, uncertain date — computed from the submission so they surface on BOTH the
+  // deterministic and the keyed Haiku path (Haiku extracts parties, not these flags).
+  const gaps = [
+    ...buildMigrationGaps(book, migration, submission).gaps,
+    ...textFlagGaps(submission, migration.applicants.filter((a) => a.role === "child").length),
+  ];
   // Stream language only (no demo / "Spousal Visa" copy).
   const streamLabel = STREAM_LABEL[routing.stream];
   const n = migration.applicants.length;
@@ -473,7 +480,9 @@ export async function augmentWithMigration(
   // Attribute the matter to the PRINCIPAL (so Clients/notifications name the person),
   // and capture a stated contact email so the client record upserts on ingest.
   const principal = principalApplicant(migration);
-  const clientName = principal ? principal.fullName : result.clientName;
+  // Visitor matters are named after the sponsor (the writer), not the first parent.
+  const sponsorLed = routing.stream === "visitor" && migration.sponsor;
+  const clientName = sponsorLed ? migration.sponsor!.fullName : principal ? principal.fullName : result.clientName;
   // The chase goes to the APPLICANT, never the employer/HR contact; null → counsel sends
   // it from their own mail client rather than to the wrong inbox.
   const clientEmail = applicantEmail(submission) ?? null;

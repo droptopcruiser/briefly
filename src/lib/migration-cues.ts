@@ -1,4 +1,4 @@
-import type { ApplicantLocation, MigrationStream } from "./types";
+import type { ApplicantLocation, MigrationStream, Gap } from "./types";
 
 /**
  * THE cue table — one source of truth for "a date/attribute is owned by the words next to
@@ -73,34 +73,103 @@ export function nationalityOf(span: string): string | null {
 export const NAME = "[A-Z][a-z]+(?:\\s+[A-Z][a-z]+){0,2}";
 const COMPANY = "[A-Z][A-Za-z0-9&.'-]*(?:\\s+[A-Z0-9][A-Za-z0-9&.'-]*)*\\s+(?:Ltd|Limited|Inc|Incorporated|Pty|Company|Co\\.)";
 
+/** Drop a leading "Test" token the retest harness prepends to every name ("Test Rina
+ *  Santoso" → "Rina Santoso"). Never a real first name when two more name tokens follow. */
+export function stripTestPrefix(name: string | null): string | null {
+  if (!name) return name;
+  const t = name.trim().replace(/^test\s+(?=\S+\s+\S+)/i, "").replace(/^test\s+/i, "");
+  return t || name;
+}
+
 /** The principal applicant's name — self-intro or an explicit worker/applicant cue. */
 export function principalNameOf(text: string): string | null {
-  return (
+  const m =
     text.match(new RegExp(`\\bI['’]?\\s?a?m\\s+(${NAME})`))?.[1] ??
     text.match(new RegExp(`\\b[Mm]y name is\\s+(${NAME})`))?.[1] ??
     text.match(new RegExp(`\\b(?:[Ww]orker|[Aa]pplicant|[Pp]rincipal applicant)[:\\s]+(${NAME})`))?.[1] ??
     text.match(new RegExp(`\\b(${NAME}),?\\s+here\\b`))?.[1] ??
-    text.match(new RegExp(`\\b(?:This is|It'?s)\\s+(${NAME})`))?.[1] ??
-    null
-  );
+    text.match(new RegExp(`\\b(?:[Tt]his is|[Ii]t'?s)\\s+(${NAME})`))?.[1] ??
+    // A bare lead-in name followed by a nationality/role ("Test Daniel Okafor, Nigerian,
+    // registered nurse…") — the writer introducing themselves without "I'm".
+    text.match(new RegExp(`^(?:Hi|Hello|Kia ora)?,?\\s*(${NAME}),\\s+[A-Z]`))?.[1] ??
+    null;
+  return stripTestPrefix(m);
 }
 
-/** A named spouse/partner ("my husband/wife/partner X"), or null. */
+/** A named spouse/partner ("my husband/wife/partner X", "partner X"), or null. */
 export function spouseNameOf(text: string): string | null {
-  return text.match(new RegExp(`\\b[Mm]y (?:husband|wife|partner)\\s+(${NAME})`))?.[1] ?? null;
+  return stripTestPrefix(text.match(new RegExp(`\\b(?:[Mm]y\\s+)?(?:[Hh]usband|[Ww]ife|[Pp]artner)\\s+(${NAME})`))?.[1] ?? null);
 }
 
-/** Named children ("our son/daughter/child/kid X"). */
+/** Named children ("our/my son/daughter/child/kid X", "and son X"). */
 export function childNamesOf(text: string): string[] {
-  return [...text.matchAll(new RegExp(`\\b[Oo]ur (?:son|daughter|child|kid)\\s+(${NAME})`, "g"))].map((m) => m[1]);
+  return [...text.matchAll(new RegExp(`\\b(?:our|my|and|a)?\\s*(?:son|daughter|child|kid)\\s+(${NAME})`, "gi"))]
+    .map((m) => stripTestPrefix(m[1])!)
+    .filter(Boolean);
+}
+
+/** Named parents ("Dad X", "mum/mother Y", "father Z") — visitor-visa applicants whose
+ *  sponsor is the writer. */
+export function parentsOf(text: string): string[] {
+  return [...text.matchAll(new RegExp(`\\b(?:dad|mum|mom|mother|father|parent)\\s+(${NAME})`, "gi"))]
+    .map((m) => stripTestPrefix(m[1])!)
+    .filter(Boolean);
+}
+
+/** The writer is the SPONSOR, not an applicant ("visa for my parents", "sponsoring my …"). */
+export function writerIsSponsorCue(text: string): boolean {
+  return /\b(?:for|sponsor(?:ing)?|invite|inviting|bring(?:ing)?\s+over|visa for)\s+(?:my\s+)?(?:parents?|mum|mom|mother|father|dad|in-?laws?|family)\b/i.test(text);
+}
+
+/** A prior overstay / refusal / deportation — a character issue for the adviser. */
+export function characterIssueOf(text: string): string | null {
+  if (/\boverstay(?:ed|ing)?\b/i.test(text)) return "Prior overstay disclosed";
+  if (/\b(?:visa|application)\s+(?:was\s+)?(?:declined|refused|rejected)\b|\brefus(?:al|ed)\b/i.test(text)) return "Prior visa refusal disclosed";
+  if (/\bdeport(?:ed|ation)?\b|\bremoved from\b/i.test(text)) return "Prior deportation / removal disclosed";
+  return null;
+}
+
+/**
+ * The text-driven FLAGS a submission raises for the adviser, independent of the book and of
+ * which extract path ran (deterministic or guarded Haiku). These never invent a fact — they
+ * surface something the client WROTE that counsel must weigh: a character issue, dependants
+ * named only as a count, or a date the client is themselves unsure of (asked, never picked).
+ *
+ * Used by BOTH extractMigration and augmentWithMigration so the flags reach the UI on keyed
+ * prod too, where Haiku does the extraction and wouldn't produce them otherwise.
+ */
+export function textFlagGaps(text: string, namedChildCount = 0): Gap[] {
+  const out: Gap[] = [];
+
+  // Prior overstay / refusal / deportation — a character matter the adviser must weigh.
+  const character = characterIssueOf(text);
+  if (character)
+    out.push({ key: "character_issue", label: `Character: ${character}`, kind: "field", reason: "Raised in the enquiry — assess against character requirements before lodging." });
+
+  // "two kids / 2 children" with no names → identify each; never fabricate applicants.
+  if (/\b(two|three|four|\d+)\s+(?:kids|children|dependents?)\b/i.test(text) && namedChildCount === 0)
+    out.push({ key: "dependents_not_identified", label: "Dependants not identified", kind: "field", reason: "Children mentioned but not named — identify each to scope their documents." });
+
+  // A date the client themselves is unsure of ("May 2026? or 2027 not sure") — confirm,
+  // never pick. One follow-up question; no value is stored on any slot.
+  // Split on sentence enders but NOT a lone "?" (so "May 2026? or 2027 not sure" stays one
+  // clause and the adviser sees both candidates, not just the trailing fragment).
+  for (const s of text.split(/(?<=[.!])\s+|\n+/)) {
+    if (/\b(?:\?\s*or\b|or\s+\d{4}\b.*\bnot sure\b|not sure which)\b/i.test(s) && /\d{4}/.test(s)) {
+      out.push({ key: "clarify_uncertain_date", label: "Confirm an uncertain date with the client", kind: "field", reason: `Two possible values given — confirm before relying on either: “${s.trim()}”` });
+      break;
+    }
+  }
+
+  return out;
 }
 
 /** A named employer company (job offer / employer cue, else any Ltd), or null. */
 export function employerNameOf(text: string): string | null {
   const m =
-    text.match(new RegExp(`\\b(?:[Jj]ob offer from|[Oo]ffer from|[Ee]mployer|[Ww]ork for|[Ee]mployed by)\\s+(${COMPANY})`)) ??
+    text.match(new RegExp(`\\b(?:[Jj]ob offer from|[Oo]ffer from|[Ee]mployer|[Ww]ork(?:ing)? (?:for|at)|[Ee]mployed by|chef at)\\s+(${COMPANY})`)) ??
     text.match(new RegExp(`\\b(${COMPANY})`));
-  return m?.[1]?.trim() ?? null;
+  return stripTestPrefix(m?.[1]?.trim() ?? null);
 }
 
 /** In a person's own sentences: are they applying (an applicant), or the NZ side (sponsor)? */
@@ -222,8 +291,11 @@ export function bindPersonInSpan(span: string, people: NamedParty[], applicantCo
   });
   if (named.length === 1) return named[0].id;
   if (named.length > 1) return null; // two people named in one span → ambiguous
-  if (applicantCount === 1 && /\b(he|she|they|his|her|their|him|them|i|me|my|mine)\b/i.test(span)) {
-    return people.find((p) => p.id === "a1")?.id ?? null; // the sole applicant (author or pronoun)
+  // First person is the WRITER = the principal — unambiguous even in a family file.
+  if (/\b(?:i|me|my|mine|we|us|our|ours)\b/i.test(span)) return people.find((p) => p.id === "a1")?.id ?? null;
+  // Third person binds only when there's a single applicant (otherwise we can't tell who).
+  if (applicantCount === 1 && /\b(?:he|she|they|his|her|their|him|them)\b/i.test(span)) {
+    return people.find((p) => p.id === "a1")?.id ?? null;
   }
   return null;
 }

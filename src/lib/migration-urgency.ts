@@ -45,6 +45,7 @@ const SHORT_ITEM: Record<string, string> = {
   passport_expiry: "passport",
   police_cert_validity: "police certificate",
   emedical_validity: "medical",
+  current_visa_expiry: "current visa",
 };
 const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -60,8 +61,8 @@ function personName(profile: MigrationProfile, personId: string | undefined): st
   return "Unassigned";
 }
 function humanDate(iso: string): string {
-  const [, m, d] = iso.split("-").map(Number);
-  return `${d} ${MON[(m || 1) - 1]}`;
+  const [y, m, d] = iso.split("-").map(Number);
+  return `${d} ${MON[(m || 1) - 1]} ${y}`;
 }
 function relHours(h: number): string {
   if (h < 1) return "within the hour";
@@ -187,10 +188,16 @@ export function computeMigrationUrgency(
     const stale = staleSlotKeys(slots);
     if (stale.size > 0) {
       const staleSlots = slots.filter((s) => stale.has(s.key));
-      const names = staleSlots.map((s) => `${personName(profile, s.personId)} ${shortItem(s.itemKey)}`);
+      // Group by person so it reads "Rina's current visa and medical", not "Rina X and Rina Y".
+      const byPerson = new Map<string, string[]>();
+      for (const s of staleSlots) {
+        const p = personName(profile, s.personId);
+        (byPerson.get(p) ?? byPerson.set(p, []).get(p)!).push(shortItem(s.itemKey));
+      }
+      const names = [...byPerson].map(([p, items]) => `${p}'s ${joinItems(items)}`);
       rule = 2;
       priority = "critical";
-      reason = `${joinItems(names)} ${names.length === 1 ? "expires" : "expire"} before the ${lodgeHuman} lodgement`;
+      reason = `${names.join("; ")} ${staleSlots.length === 1 ? "expires" : "expire"} before the ${lodgeHuman} lodgement`;
       signals.unshift(reason);
       for (const s of staleSlots) {
         const st = slotStatus(s);
@@ -248,13 +255,13 @@ export function computeMigrationUrgency(
     }
   }
 
-  // --- Rule 6: ready to lodge except named gaps -------------------------------
+  // --- Rule 6: plain readiness — count outstanding, list them in the signals --
   if (!rule && gaps.length > 0) {
     const names = gaps.map((g) => `${personName(profile, g.personId ?? "matter")} ${g.label}`);
     rule = 6;
     priority = "waiting";
-    reason = `Ready to lodge except: ${joinItems(names)}`;
-    signals.unshift(reason);
+    reason = `${gaps.length} item${gaps.length === 1 ? "" : "s"} outstanding`;
+    signals.unshift(`Outstanding: ${joinItems(names)}`);
   }
 
   if (!rule) signals.unshift(gaps.length === 0 ? "Prepared — nothing outstanding" : "Prepared");

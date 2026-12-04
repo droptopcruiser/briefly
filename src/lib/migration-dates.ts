@@ -61,6 +61,14 @@ const MONTHS: Record<string, number> = {
 };
 const pad = (n: number) => String(n).padStart(2, "0");
 
+/** Add N months to an ISO date (clamping the day to the target month's length). */
+function addMonthsIso(iso: string, months: number): string {
+  const [y, m, d] = iso.split("-").map(Number);
+  const base = new Date(Date.UTC(y, (m - 1) + months, 1));
+  const lastDay = new Date(Date.UTC(base.getUTCFullYear(), base.getUTCMonth() + 1, 0)).getUTCDate();
+  return `${base.getUTCFullYear()}-${pad(base.getUTCMonth() + 1)}-${pad(Math.min(d, lastDay))}`;
+}
+
 /** Parse the first date in a span to ISO, or null. Only real, explicit dates. */
 export function parseDate(span: string): string | null {
   let m = span.match(/\b(\d{1,2})\s+([A-Za-z]+)\.?\s+(\d{4})\b/); // 12 March 2028
@@ -124,9 +132,17 @@ export function fillDatesFromText(
 
   for (const s of dateSpans(submission)) {
     const field = dateFieldOf(s);
-    // A DOB span is owned by the birth-date field, which is NOT a board slot — it is a hard
-    // stop, never a passport/medical candidate and never inherited by CONTINUES.
-    if (field === "dob") { lastKey = null; lastPerson = null; continue; }
+    // A DOB span fills the person's date_of_birth slot (informational — NEVER a validity /
+    // stale driver) and is never inherited by CONTINUES.
+    if (field === "dob") {
+      const dob = parseDate(s);
+      if (dob) {
+        const pid = bindPersonInSpan(s, named, profile.applicants.length) ?? (profile.applicants.length === 1 ? profile.applicants[0].id : null);
+        const slot = pid ? out.find((sl) => sl.itemKey === "date_of_birth" && sl.personId === pid) : null;
+        if (slot && !slot.candidates.some((c) => c.value === dob)) slot.candidates.push({ value: dob, source: s });
+      }
+      lastKey = null; lastPerson = null; continue;
+    }
     let itemKey: string | null = field;
     let personId: string | null = null;
     // A visa line often carries TWO dates ("entered 11 Jan, visa ends 11 Jul") — take the
@@ -135,6 +151,12 @@ export function fillDatesFromText(
     if (itemKey === "current_visa_expiry") {
       const m = s.match(/(?:ends?|expir\w+|valid until|until)\s+(?:on\s+)?(.+)$/i);
       if (m) { const e = parseDate(m[1]); if (e) iso = e; }
+    }
+    // A police certificate stated by ISSUE date is acceptable for 6 months — store the
+    // acceptable-until so the stale-before-lodgement rule reads "older than 6 months at
+    // lodgement". A stated "valid/acceptable until" date is kept as-is.
+    if (itemKey === "police_cert_validity" && iso && /\b(issued|dated|obtained|got|from)\b/i.test(s) && !/\b(valid|acceptable)\s+(?:un)?til\b/i.test(s)) {
+      iso = addMonthsIso(iso, 6);
     }
     if (!iso) continue;
 

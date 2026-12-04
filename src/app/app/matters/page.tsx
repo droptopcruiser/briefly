@@ -79,9 +79,17 @@ export default async function MattersPage({
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="font-serif text-3xl font-medium tracking-tight">Matters</h1>
-        <p className="mt-1 text-muted">Every intake, grouped by what it needs.</p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="font-serif text-3xl font-medium tracking-tight">Matters</h1>
+          <p className="mt-1 text-muted">Every intake, grouped by what it needs.</p>
+        </div>
+        <Link
+          href="/matters/new"
+          className="rounded-lg bg-accent px-4 py-2 text-sm font-medium text-accent-fg transition-opacity hover:opacity-90"
+        >
+          + New matter
+        </Link>
       </div>
 
       <div className="flex flex-wrap gap-1 border-b border-border">

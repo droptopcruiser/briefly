@@ -78,7 +78,10 @@ export function partyById(profile: MigrationProfile, personId: string | undefine
  */
 export function migrationMatterTitle(profile: MigrationProfile): string {
   const p = principalApplicant(profile);
-  const name = p ? p.fullName.trim() : "Applicant";
+  // A visitor matter is usually the SPONSOR writing in for family — name it after the
+  // sponsor (the person the firm deals with), not the first parent applicant.
+  const sponsorLed = profile.stream === "visitor" && profile.sponsor;
+  const name = sponsorLed ? profile.sponsor!.fullName.trim() : p ? p.fullName.trim() : "Applicant";
   const loc = p ? p.location : "unknown";
   return `${name} / ${STREAM_LABEL[profile.stream]} / ${loc}`;
 }

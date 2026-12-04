@@ -31,6 +31,7 @@ import type {
 import {
   locationOf, nationalityOf, principalNameOf, spouseNameOf, childNamesOf, employerNameOf,
   isApplyingCue, notApplyingCue, nzStatusOf, NZ_STATUS,
+  parentsOf, writerIsSponsorCue, textFlagGaps,
 } from "./migration-cues";
 export { locationOf as locationFromText, nationalityOf as nationalityFromText } from "./migration-cues";
 
@@ -109,33 +110,51 @@ export function extractMigration(submission: string, forceStream?: MigrationStre
 
   // ── Rule 1/2: build parties from the shared cue table, principal first ──────
   const principalName = principalNameOf(text);
-  if (principalName) {
-    applicants.push({ id: "a1", role: "principal", fullName: principalName, location: "unknown" });
-  }
 
-  // Spouse: NZ side / "not applying" → sponsor; explicitly applying → partner applicant.
-  // Sponsor/partner only exist on the partner stream — on AEWV/Student a named spouse is
-  // NOT a party (no sponsor-shaped leftover after a Move).
-  const spouseName = stream === "partner" ? spouseNameOf(text) : null;
-  if (spouseName) {
-    const spouseCtx = segs.filter((s) => mentions(s, spouseName)).join(" ");
-    const nz = NZ_STATUS.test(spouseCtx);
-    if (isApplyingCue(spouseCtx) && !nz && !notApplyingCue(spouseCtx)) {
-      applicants.push({ id: `a${applicants.length + 1}`, role: "partner", fullName: spouseName, location: "unknown" });
+  // Visitor matters are usually the WRITER sponsoring family ("visitor visa for my
+  // parents"): the writer is the sponsor, the named parents are the applicants, and the
+  // matter is named after the sponsor (handled downstream).
+  if (stream === "visitor" && writerIsSponsorCue(text) && parentsOf(text).length) {
+    if (principalName) {
+      const ctx = segs.filter((s) => mentions(s, principalName)).join(" ");
+      sponsor = { id: "sp", fullName: principalName, status: nzStatusOf(ctx) ?? "other" };
+    }
+    parentsOf(text).forEach((n, i) => {
+      applicants.push({ id: `a${i + 1}`, role: i === 0 ? "principal" : "dependent", fullName: n, location: "unknown" });
+    });
+  } else {
+    if (principalName) {
+      applicants.push({ id: "a1", role: "principal", fullName: principalName, location: "unknown" });
+    }
+
+    if (stream === "partner") {
+      // Spouse: NZ side / "not applying" → sponsor; explicitly applying → partner applicant.
+      const spouseName = spouseNameOf(text);
+      if (spouseName) {
+        const spouseCtx = segs.filter((s) => mentions(s, spouseName)).join(" ");
+        const nz = NZ_STATUS.test(spouseCtx);
+        if (isApplyingCue(spouseCtx) && !nz && !notApplyingCue(spouseCtx)) {
+          applicants.push({ id: `a${applicants.length + 1}`, role: "partner", fullName: spouseName, location: "unknown" });
+        } else {
+          sponsor = { id: "sp", fullName: spouseName, status: nzStatusOf(spouseCtx) };
+        }
+      }
     } else {
-      sponsor = { id: "sp", fullName: spouseName, status: nzStatusOf(spouseCtx) };
+      // AEWV / Student / Resident / Visitor: a named spouse is a DEPENDANT applicant, not a
+      // sponsor (no NZ-side sponsor on these streams).
+      const depName = spouseNameOf(text);
+      if (depName) applicants.push({ id: `a${applicants.length + 1}`, role: "partner", fullName: depName, location: "unknown" });
+    }
+
+    // Children: only when named (rule 6).
+    for (const name of childNamesOf(text)) {
+      applicants.push({ id: `a${applicants.length + 1}`, role: "child", fullName: name, location: "unknown" });
     }
   }
 
-  // Children: only when named (rule 6).
-  const childNames = childNamesOf(text);
-  for (const name of childNames) {
-    applicants.push({ id: `a${applicants.length + 1}`, role: "child", fullName: name, location: "unknown" });
-  }
-  // "two kids/children" with no names → matter-level gap, no fake applicants.
-  if (/\b(two|three|four|\d+)\s+(?:kids|children|dependents?)\b/i.test(text) && !childNames.length) {
-    gaps.push({ key: "dependents_not_identified", label: "Dependants not identified", kind: "field", reason: "Children mentioned but not named — identify each to scope their documents." });
-  }
+  // The text-driven flags (character issue · unnamed dependants · uncertain date) come from
+  // the shared cue module, so they fire identically on the keyed (Haiku) path downstream.
+  gaps.push(...textFlagGaps(text, applicants.filter((a) => a.role === "child").length));
 
   // Employer only exists on AEWV, and only when one is actually named.
   const empName = stream === "aewv" ? employerNameOf(text) : null;

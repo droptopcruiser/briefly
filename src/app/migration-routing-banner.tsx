@@ -12,6 +12,8 @@ const BOOKS: { stream: MigrationStream; label: string }[] = [
   { stream: "partner", label: "Partner of a New Zealander" },
   { stream: "aewv", label: "AEWV" },
   { stream: "student", label: "Student" },
+  { stream: "visitor", label: "Visitor" },
+  { stream: "resident", label: "Resident" },
 ];
 
 // Human label for a streamDetail/book id — counsel never sees "partner_of_nz_citizen".
@@ -22,11 +24,13 @@ const DETAIL_LABEL: Record<string, string> = {
   aewv_worker: "AEWV",
   aewv: "AEWV",
   student: "Student",
+  visitor: "Visitor visa",
+  resident: "Resident visa",
 };
 const bookLabel = (id?: string) => (id && DETAIL_LABEL[id]) || id || "this book";
 
 export function MigrationRoutingBanner({
-  matterId, status, streamDetail, reason, confirmed,
+  matterId, status, streamDetail, cue, reason, confirmed,
 }: { matterId: string; status: "routed" | "unrouted"; streamDetail?: string; cue?: string; reason?: string; confirmed?: boolean }) {
   const router = useRouter();
   const [pending, start] = useTransition();
@@ -48,7 +52,10 @@ export function MigrationRoutingBanner({
     <div className={`rounded-xl border p-3 ${status === "routed" ? "border-accent/40 bg-accent-soft/40" : "border-awaiting/50 bg-awaiting-soft"}`}>
       <div className="text-sm">
         {status === "routed" ? (
-          <b className="text-accent-ink">{bookLabel(streamDetail)}</b>
+          <>
+            <b className="text-accent-ink">{bookLabel(streamDetail)}</b>
+            {cue ? <span className="text-muted"> — routed because {cue}</span> : null}
+          </>
         ) : (
           <><b className="text-awaiting">Unrouted</b> — {reason}. No book is assumed; gaps wait until you pick one.</>
         )}
