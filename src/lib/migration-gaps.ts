@@ -94,12 +94,18 @@ export function buildMigrationGaps(
   for (const item of book.items) {
     if (item.type === "human_only" || item.type === "party" || item.type === "fact") continue; // never a gap; facts only when sourced (later)
     for (const t of resolveScope(item.scope, profile)) {
-      if (naApplies(item.na, t, profile)) continue;
+      const na = naApplies(item.na, t, profile);
 
       if (item.type === "document_valid_until" || item.type === "date") {
+        // Date slots honour N/A EXCEPT `not_onshore`: a STATED current-visa expiry before
+        // the lodgement target is a critical flag (the applicant would be unlawful at
+        // lodgement) and must be captured even when onshore/offshore is unknown. An
+        // offshore applicant who states no visa simply leaves the slot empty — harmless.
+        if (na && item.na?.when !== "not_onshore") continue;
         dateSlots.push({ key: `${item.key}:${t.personId}`, itemKey: item.key, personId: t.personId, label: item.label, candidates: [] });
         continue;
       }
+      if (na) continue;
       // document_present → a gap unless a document is attached for this item+person, or
       // it's stated as provided in the enquiry.
       if (attached.has(`${item.key}:${t.personId}`)) continue;

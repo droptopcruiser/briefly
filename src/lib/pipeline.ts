@@ -381,6 +381,27 @@ function applicantEmail(submission: string): string | null {
   return null;
 }
 
+/** Neutral summary for an immigration matter with no book chosen yet. */
+const UNROUTED_MIG_SUMMARY = "Immigration enquiry — pick a visa book to prepare this file.";
+
+/**
+ * Scrub the keyless mock's conveyancing-era identity off an immigration result so no
+ * surface (matter list, lead card, detail header) shows "Demo-mode intake" or a leftover
+ * "Spousal Visa Application" book. The migration view owns people, dates and gaps; the
+ * mock's flat `fields`/`timeline`/`documentsPresent` are noise beside it.
+ */
+function scrubMockIdentity(r: PipelineResult, rubricName: string, summary?: string): PipelineResult {
+  return {
+    ...r,
+    mocked: false,
+    fields: [],
+    timeline: [],
+    documentsPresent: [],
+    rubricName,
+    ...(summary ? { summary } : {}),
+  };
+}
+
 export async function augmentWithMigration(
   submission: string,
   result: PipelineResult,
@@ -392,13 +413,18 @@ export async function augmentWithMigration(
     // No visa/purchase signal. On an immigration firm nothing falls to the leftover
     // Legal/conveyancing model book — surface Unrouted so counsel picks a book.
     if (immigrationFirm)
-      return { ...result, migration: null, migrationRouting: { status: "unrouted", reason: "no visa stream detected — pick a book" } };
+      return scrubMockIdentity(
+        { ...result, migration: null, migrationRouting: { status: "unrouted", reason: "no visa stream detected — pick a book" } },
+        "Immigration",
+        UNROUTED_MIG_SUMMARY,
+      );
     return result; // non-immigration firm → normal matter, no banner
   }
   // A pure Unrouted (mixed / purchase / no signal) — no clear stream to extract for, so
   // no profile. Kill any mock chase so no wrong "spousal shopping list" goes out.
   if (routing.status === "unrouted") {
-    return { ...result, migration: null, draftEmail: null, migrationRouting: { status: "unrouted", reason: routing.reason } };
+    const base: PipelineResult = { ...result, migration: null, draftEmail: null, migrationRouting: { status: "unrouted", reason: routing.reason } };
+    return immigrationFirm ? scrubMockIdentity(base, "Immigration", UNROUTED_MIG_SUMMARY) : base;
   }
 
   // Extract the parties even for an unsupported stream, so the PERSON still shows.
@@ -407,7 +433,11 @@ export async function augmentWithMigration(
     ? await extractMigrationGuarded(submission, routing.stream)
     : extractMigration(submission, routing.stream);
   if (ex.profile.applicants.length === 0) {
-    return { ...result, migration: null, draftEmail: null, migrationRouting: { status: "unrouted", reason: "no applicant identified" } };
+    return scrubMockIdentity(
+      { ...result, migration: null, draftEmail: null, migrationRouting: { status: "unrouted", reason: "no applicant identified" } },
+      "Immigration",
+      UNROUTED_MIG_SUMMARY,
+    );
   }
   const migration: MigrationProfile = { ...ex.profile, stream: routing.stream };
   const principalNow = principalApplicant(migration);
@@ -418,15 +448,18 @@ export async function augmentWithMigration(
   // an empty book + green "ready", never a Partner shopping list).
   const book = getBook(routing.stream);
   if (!book) {
-    return {
-      ...result,
-      migration,
-      clientName: clientNameNow,
-      gaps: [],
-      draftEmail: null,
-      summary: `${STREAM_LABEL[routing.stream]} — pick a supported book (Partner, AEWV or Student) to prepare this file.`,
-      migrationRouting: { status: "unrouted", reason: `${STREAM_LABEL[routing.stream]} isn't a supported book yet — pick Partner, AEWV or Student` },
-    };
+    return scrubMockIdentity(
+      {
+        ...result,
+        migration,
+        clientName: clientNameNow,
+        gaps: [],
+        draftEmail: null,
+        summary: `${STREAM_LABEL[routing.stream]} — no supported book yet to prepare this file.`,
+        migrationRouting: { status: "unrouted", reason: `${STREAM_LABEL[routing.stream]} isn't a supported book yet` },
+      },
+      STREAM_LABEL[routing.stream],
+    );
   }
 
   const gaps = buildMigrationGaps(book, migration, submission).gaps;
@@ -444,7 +477,11 @@ export async function augmentWithMigration(
   // The chase goes to the APPLICANT, never the employer/HR contact; null → counsel sends
   // it from their own mail client rather than to the wrong inbox.
   const clientEmail = applicantEmail(submission) ?? null;
-  return { ...result, migration, gaps, summary, draftEmail: draftEmail ? { ...draftEmail, to: clientEmail } : null, migrationRouting, clientName, clientEmail };
+  return scrubMockIdentity(
+    { ...result, migration, gaps, summary, draftEmail: draftEmail ? { ...draftEmail, to: clientEmail } : null, migrationRouting, clientName, clientEmail },
+    STREAM_LABEL[routing.stream],
+    summary,
+  );
 }
 
 /** Run the full pipeline for one submission against the given rubric set. */

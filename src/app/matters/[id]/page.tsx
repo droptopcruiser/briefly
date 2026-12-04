@@ -844,6 +844,9 @@ async function RecordPanel({ matter, timezone }: { matter: Matter; timezone: str
 
   return (
     <div className="space-y-8">
+      {/* Flat extracted facts + timeline are the keyless mock's conveyancing view — on an
+          immigration matter the per-person record and the date slots own this, so hide them. */}
+      {isMigrationMatter(r) ? null : (
       <div className="grid gap-8 md:grid-cols-2">
         {/* Extracted facts */}
         <section className="space-y-3">
@@ -905,6 +908,7 @@ async function RecordPanel({ matter, timezone }: { matter: Matter; timezone: str
           )}
         </section>
       </div>
+      )}
 
       {/* Documents */}
       {r.documentsPresent.length > 0 || outstandingDocs.length > 0 ? (

@@ -78,6 +78,27 @@ function sentences(text: string): string[] {
   return text.split(/(?<=[.!?])\s+|\n+/).map((s) => s.trim()).filter(Boolean);
 }
 
+const DATE_TOKEN = /\b(?:\d{1,2}\s+[A-Za-z]+\.?\s+\d{4}|[A-Za-z]+\.?\s+\d{1,2},?\s+\d{4}|\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}\/\d{4})\b/g;
+
+/**
+ * Dated spans to classify. A single sentence can carry two different dated facts
+ * ("My passport is valid until X and my student visa expires Y") — when it holds more
+ * than one date, split it on and / ; / , so each date classifies on its own field.
+ * A one-date sentence is left whole, so CONTINUES follow-on prose stays intact.
+ */
+function dateSpans(text: string): string[] {
+  const out: string[] = [];
+  for (const s of sentences(text)) {
+    const n = (s.match(DATE_TOKEN) ?? []).length;
+    if (n > 1) {
+      for (const c of s.split(/\s+and\s+|;\s*|,\s+/).map((x) => x.trim()).filter(Boolean)) out.push(c);
+    } else {
+      out.push(s);
+    }
+  }
+  return out;
+}
+
 /**
  * Fill slot candidates from cited spans in the submission. Person is resolved by the
  * name mentioned in that span (matter for lodgement); an unnamed validity date fills
@@ -101,7 +122,7 @@ export function fillDatesFromText(
   let lastKey: string | null = null;
   let lastPerson: string | null = null;
 
-  for (const s of sentences(submission)) {
+  for (const s of dateSpans(submission)) {
     const field = dateFieldOf(s);
     // A DOB span is owned by the birth-date field, which is NOT a board slot — it is a hard
     // stop, never a passport/medical candidate and never inherited by CONTINUES.

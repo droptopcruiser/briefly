@@ -139,18 +139,64 @@ const STUDENT_BOOK: MigBook = {
   ],
 };
 
+// ── Book 4 — Visitor (thin; often offshore family) ────────────────────────────
+const VISITOR_BOOK: MigBook = {
+  stream: "visitor",
+  name: "Visitor visa",
+  items: [
+    { key: "passport", label: "Passport", type: "document_present", scope: "each_applicant" },
+    { key: "passport_expiry", label: "Passport expiry", type: "document_valid_until", scope: "each_applicant" },
+    { key: "current_visa", label: "Current visa / entry stamps", type: "document_present", scope: "each_applicant", na: { when: "not_onshore" } },
+    { key: "current_visa_expiry", label: "Current visa expiry", type: "document_valid_until", scope: "each_applicant", na: { when: "not_onshore" } },
+    { key: "funds_support", label: "Evidence of funds or sponsored support", type: "document_present", scope: "each_applicant" },
+    { key: "onward_travel", label: "Onward / return travel or ties to home", type: "document_present", scope: "each_applicant" },
+    { key: "sponsor_invitation", label: "NZ sponsor / invitation (if sponsored)", type: "document_present", scope: "matter", optional: true },
+    { key: "lodgement_target", label: "Lodgement target", type: "date", scope: "matter" },
+    { key: "genuine_visit", label: "Genuine, temporary visit intended", type: "human_only", scope: "each_applicant" },
+  ],
+};
+
+// ── Book 5 — Resident (generic residence: skilled / green list / residence-from-work) ──
+const RESIDENT_BOOK: MigBook = {
+  stream: "resident",
+  name: "Resident visa",
+  items: [
+    // each applicant
+    { key: "passport", label: "Passport", type: "document_present", scope: "each_applicant" },
+    { key: "passport_expiry", label: "Passport expiry", type: "document_valid_until", scope: "each_applicant" },
+    { key: "current_visa", label: "Current visa / entry stamps", type: "document_present", scope: "each_applicant", na: { when: "not_onshore" } },
+    { key: "current_visa_expiry", label: "Current visa expiry", type: "document_valid_until", scope: "each_applicant", na: { when: "not_onshore" } },
+    { key: "police_cert", label: "Police certificate", type: "document_present", scope: "each_applicant", na: { when: "child" }, perCountry: true },
+    { key: "police_cert_validity", label: "Police certificate acceptable-until", type: "document_valid_until", scope: "each_applicant", na: { when: "child" } },
+    { key: "emedical", label: "eMedical / chest x-ray", type: "document_present", scope: "each_applicant" },
+    { key: "emedical_validity", label: "eMedical validity", type: "document_valid_until", scope: "each_applicant" },
+    // principal
+    { key: "english_present", label: "English evidence (test / passport country / listed proof)", type: "document_present", scope: "principal" },
+    { key: "qualifications_registration", label: "Qualifications / occupational registration", type: "document_present", scope: "principal" },
+    { key: "skilled_employment", label: "Skilled employment / job offer evidence", type: "document_present", scope: "principal" },
+    // matter
+    { key: "inz_forms", label: "INZ application form(s) present", type: "document_present", scope: "matter" },
+    { key: "lodgement_target", label: "Lodgement target", type: "date", scope: "matter" },
+    // judgment
+    { key: "meets_residence_category", label: "Meets the residence category (e.g. Green List / SMC)", type: "human_only", scope: "principal" },
+    { key: "character_health_ok", label: "Character and health requirements met", type: "human_only", scope: "matter" },
+  ],
+};
+
 const BOOKS: Record<string, MigBook> = {
   partner: PARTNER_BOOK,
   aewv: AEWV_BOOK,
   student: STUDENT_BOOK,
+  visitor: VISITOR_BOOK,
+  resident: RESIDENT_BOOK,
 };
 
-/** The rubric book for a stream, or null (resident/visitor have no book yet). */
+/** The rubric book for a stream, or null. All five supported streams now have a book. */
 export function getBook(stream: MigrationStream | undefined): MigBook | null {
   return stream ? BOOKS[stream] ?? null : null;
 }
 
-export const ALL_BOOKS: MigBook[] = [PARTNER_BOOK, AEWV_BOOK, STUDENT_BOOK];
+export const ALL_BOOKS: MigBook[] = [PARTNER_BOOK, AEWV_BOOK, STUDENT_BOOK, VISITOR_BOOK, RESIDENT_BOOK];
 
 // ── Lint (runs at save) ───────────────────────────────────────────────────────
 const SLUG = /^[a-z0-9_]+$/;

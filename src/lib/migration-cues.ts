@@ -126,7 +126,9 @@ export const PURCHASE = /\b(conveyanc\w*|settlement date|sale and purchase|\bLIM
 /** Stream cues, each with the phrase to show. Order = tie-break within one stream. */
 export const STREAM_CUES: { stream: MigrationStream; re: RegExp; cue: string }[] = [
   { stream: "partner", re: /partner of a new zealander/i, cue: "“Partner of a New Zealander”" },
-  { stream: "partner", re: /\bpartnership\b|my (?:husband|wife|partner)\b/i, cue: "a partnership (spouse named)" },
+  // A partnership / partner-visa ASK — NOT a bare "my wife/husband", which is usually a
+  // dependant on another stream (an AEWV applicant's spouse), not a Partner-of-NZer case.
+  { stream: "partner", re: /\bpartnership\b|\bpartner (?:work )?visa\b/i, cue: "a partnership / partner visa" },
   { stream: "aewv", re: /\baewv\b|accredited employer|job (?:offer|check|token)/i, cue: "AEWV / a job offer" },
   { stream: "student", re: /student visa|confirmation of enrolment|\bcoe\b/i, cue: "a student visa" },
   { stream: "resident", re: /resident visa|residence/i, cue: "residence" },
@@ -137,16 +139,69 @@ export const STREAM_CUES: { stream: MigrationStream; re: RegExp; cue: string }[]
  *  This is the row that lets "Partner of a New Zealander … ignore AEWV" route to partner. */
 export function ignoredStreams(text: string): MigrationStream[] {
   const out: MigrationStream[] = [];
-  const re = /\b(?:ignore|forget|disregard|scrap|not doing|don'?t (?:treat|do|need)|no longer)\s+(?:the\s+)?(?:previous\s+|old\s+|earlier\s+|prior\s+)?(aewv|partner(?:ship)?|student|resident(?:ce)?|visitor|work visa|job (?:offer|check))/gi;
+  // verb · optional determiner/possessive (the/my/our/that/an…) · optional age adjective
+  // (previous/earlier/first/last week's…) · the stream word. So "ignore my earlier AEWV",
+  // "forget that first student visa", "scrap our previous partnership" all land.
+  const re = /\b(?:ignore|forget|disregard|scrap|cancel|drop|withdraw|set aside|not doing|don'?t (?:treat|do|need|worry about)|no longer|never ?mind)\s+(?:(?:the|my|our|your|that|this|an?|its)\s+)?(?:(?:previous|old|earlier|prior|first|original|initial|last[\s-]?week'?s?)\s+)?(aewv|partnership|partner|student|residence|residency|resident|visitor|work visa|job (?:offer|check))/gi;
   for (const m of text.matchAll(re)) {
     const w = m[1].toLowerCase();
     if (w.startsWith("aewv") || w.startsWith("work") || w.startsWith("job")) out.push("aewv");
     else if (w.startsWith("partner")) out.push("partner");
     else if (w.startsWith("student")) out.push("student");
-    else if (w.startsWith("resident")) out.push("resident");
+    else if (w.startsWith("resident") || w.startsWith("residenc")) out.push("resident");
     else if (w.startsWith("visitor")) out.push("visitor");
   }
   return [...new Set(out)];
+}
+
+/** Clauses — sentence and comma splits — so an ASK and a CURRENT-STATUS mention in the
+ *  same enquiry can be told apart by which clause they sit in. */
+function clausesOf(text: string): string[] {
+  return text.split(/[.!?;\n]+|,\s+/).map((c) => c.trim()).filter(Boolean);
+}
+
+/** Verbs/phrases that mark a clause as the client's ASK (what they want to apply for),
+ *  as opposed to narrating their current status. */
+const ASK_RE = /\b(?:apply(?:ing)?|application|want(?:s|ing)?|wish(?:es|ing)?|hoping|keen|seeking|seek|after a|go(?:ing)? for|like to (?:apply|get)|visa for|for (?:my|our|her|his|their))\b/i;
+
+/**
+ * Streams named only as the applicant's CURRENT status ("on AEWV", "I'm on a resident
+ * visa", "currently on a visitor visa", "here on a student visa") — context, never the
+ * target book. Scans one clause or the whole text.
+ */
+export function currentStatusStreams(text: string): MigrationStream[] {
+  const out: MigrationStream[] = [];
+  const re = /\b(?:on|currently on|currently|hold(?:s|ing)?|here on|came (?:here )?on|in nz on|in new zealand on)\s+(?:a\s+|an\s+|my\s+|the\s+)?(aewv|visitor|student|work|working holiday|residence|residency|resident)\b(?:\s+visa)?/gi;
+  for (const m of text.matchAll(re)) {
+    const w = m[1].toLowerCase();
+    if (w === "aewv" || w === "work" || w.startsWith("working")) out.push("aewv");
+    else if (w === "visitor") out.push("visitor");
+    else if (w === "student") out.push("student");
+    else if (w.startsWith("resident") || w.startsWith("residenc")) out.push("resident");
+  }
+  return [...new Set(out)];
+}
+
+/**
+ * Streams the client explicitly ASKS for — a stream cue sitting in an ask-clause
+ * ("I want to apply for a Partner of a New Zealander visa", "visitor visa for my
+ * parents"). A stream named only as current status inside that clause is excluded.
+ */
+export function askedStreams(text: string): MigrationStream[] {
+  const out: MigrationStream[] = [];
+  for (const cl of clausesOf(text)) {
+    if (!ASK_RE.test(cl)) continue;
+    const status = currentStatusStreams(cl);
+    for (const c of STREAM_CUES) {
+      if (c.re.test(cl) && !status.includes(c.stream)) out.push(c.stream);
+    }
+  }
+  return [...new Set(out)];
+}
+
+/** The human cue phrase for a stream (for the "Routed because …" readout). */
+export function cueForStream(stream: MigrationStream): string {
+  return STREAM_CUES.find((c) => c.stream === stream)?.cue ?? stream;
 }
 
 // ── Person binding — cue → WHICH person. "Name in the span, or Unassigned." ────────────

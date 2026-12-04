@@ -10,32 +10,46 @@
  */
 
 import type { MigrationStream } from "./types";
-import { STREAM_CUES, PURCHASE, ignoredStreams } from "./migration-cues";
+import {
+  STREAM_CUES,
+  PURCHASE,
+  ignoredStreams,
+  askedStreams,
+  currentStatusStreams,
+  cueForStream,
+} from "./migration-cues";
 
 export type MigrationRouting =
   | { status: "routed"; stream: MigrationStream; cue: string }
   | { status: "unrouted"; reason: string };
 
+/**
+ * Route an enquiry to a book, and say why. Order of truth:
+ *   1. an explicit ASK ("apply for residence", "visitor visa for my parents") wins —
+ *      a lone clear ask routes; two different asks → Unrouted;
+ *   2. otherwise fall back to cue hits, dropping streams the writer told us to ignore
+ *      and streams named only as CURRENT status (context, not the target book).
+ * Conservative throughout: a purchase phrase alongside visa words, or two competing
+ * streams, → Unrouted, never a guess.
+ */
 export function classifyMigration(text: string): MigrationRouting | null {
   const purchase = PURCHASE.test(text);
-  // A visa named as the applicant's CURRENT status ("on a visitor visa", "currently on
-  // a student visa") is NOT a target book — it must not read as a competing stream when
-  // a real target (AEWV, partner, …) is present.
-  const cur = text.match(/\b(?:on|currently on|currently|hold|holding|current)\s+(?:a\s+|an\s+|my\s+)?(visitor|student|working holiday|work)\s+visa/i);
-  const currentStream: MigrationStream | null = cur
-    ? (/visitor/i.test(cur[1]) ? "visitor" : /student/i.test(cur[1]) ? "student" : null)
-    : null;
-  let hits = STREAM_CUES.filter((c) => c.re.test(text));
-  // Drop the current-status stream unless it's the only signal (then it IS the target).
-  if (currentStream && hits.some((h) => h.stream !== currentStream)) {
-    hits = hits.filter((h) => h.stream !== currentStream);
-  }
-  // Drop any stream the writer told us to ignore ("ignore the AEWV enquiry from before") —
-  // unless that would drop everything (then the ignore was the only signal, so keep it).
   const ignored = ignoredStreams(text);
-  if (ignored.length && hits.some((h) => !ignored.includes(h.stream))) {
-    hits = hits.filter((h) => !ignored.includes(h.stream));
+
+  // 1) The client's own words about what they want to apply for are the truth of it.
+  const asked = askedStreams(text).filter((s) => !ignored.includes(s));
+  if (!purchase && asked.length === 1) {
+    return { status: "routed", stream: asked[0], cue: cueForStream(asked[0]) };
   }
+  if (asked.length > 1) {
+    return { status: "unrouted", reason: "more than one visa asked for — pick the book" };
+  }
+
+  // 2) No single clear ask → the remaining cue hits, minus ignored, minus current-status-only.
+  let hits = STREAM_CUES.filter((c) => c.re.test(text)).filter((h) => !ignored.includes(h.stream));
+  const status = currentStatusStreams(text);
+  const nonStatus = hits.filter((h) => !status.includes(h.stream));
+  if (nonStatus.length) hits = nonStatus; // current status is context when a target exists
   const streams = [...new Set(hits.map((h) => h.stream))];
 
   if (purchase && hits.length) return { status: "unrouted", reason: "mixed signals — purchase and visa cues; pick the book" };
