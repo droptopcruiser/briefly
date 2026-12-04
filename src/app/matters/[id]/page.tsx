@@ -1024,7 +1024,7 @@ function fmtISO(iso: string): string {
  */
 /** Short person+item label for a date slot, e.g. "Hua medical". */
 function slotLabel(profile: MigrationProfile, personId: string, itemKey: string): string {
-  const SHORT: Record<string, string> = { passport_expiry: "passport", police_cert_validity: "NZPC", emedical_validity: "medical", current_visa_expiry: "visa" };
+  const SHORT: Record<string, string> = { passport_expiry: "passport", police_cert_validity: "police certificate", emedical_validity: "medical", current_visa_expiry: "current visa" };
   const first = (full: string) => full.trim().split(/\s+/)[0] || full;
   let who = "";
   if (personId !== "matter") {

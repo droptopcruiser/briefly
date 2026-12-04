@@ -1,6 +1,7 @@
 import { jsonCall } from "./anthropic";
 import { extractMigration, sentences, locationFromText, nationalityFromText, type MigrationExtraction } from "./migration-extract";
 import { sanitizeLlm, type LlmOut } from "./migration-llm-sanitize";
+import { stripTestPrefix, writerIsSponsorCue, parentsOf } from "./migration-cues";
 import type { MigrationStream } from "./types";
 
 /**
@@ -122,14 +123,56 @@ function backfill(llm: MigrationExtraction, submission: string): MigrationExtrac
 }
 
 /**
+ * Reconcile Haiku's profile with the deterministic cue extractor — the BARS that keep the
+ * two doors in step, so every structural fix lands on the keyed path too (not just keyless):
+ *
+ *  - Names: strip a leading "Test " from every party (titles, greetings, flags, date chips
+ *    all read the name, so stripping here fixes them all at the source).
+ *  - Visitor family case ("visitor visa for my parents"): the deterministic extractor names
+ *    the WRITER as sponsor and the parents as applicants — adopt that structure wholesale,
+ *    because Haiku's system prompt has no rule for a non-NZ-partner sponsor.
+ *  - Missing dependants: a spouse/child the cues find but Haiku dropped ("Partner Grace and
+ *    2 kids" → only Daniel) is appended, so the family is never silently narrowed.
+ */
+const strip = (n: string) => stripTestPrefix(n) ?? n;
+const first = (n: string) => n.trim().split(/\s+/)[0]?.toLowerCase() ?? "";
+
+export function reconcile(llm: MigrationExtraction, submission: string, stream: MigrationStream): MigrationExtraction {
+  // Visitor family sponsorship: the deterministic extractor owns this structure.
+  if (stream === "visitor" && writerIsSponsorCue(submission) && parentsOf(submission).length) {
+    return extractMigration(submission, stream);
+  }
+
+  const det = extractMigration(submission, stream);
+  const applicants = llm.profile.applicants.map((a) => ({ ...a, fullName: strip(a.fullName) }));
+  const have = new Set(applicants.map((a) => first(a.fullName)));
+  // Append people the cues found but Haiku missed (keep the cue's role; reindex the id).
+  for (const d of det.profile.applicants) {
+    if (first(d.fullName) && !have.has(first(d.fullName))) {
+      applicants.push({ ...d, id: `a${applicants.length + 1}` });
+      have.add(first(d.fullName));
+    }
+  }
+  const sponsor = llm.profile.sponsor
+    ? { ...llm.profile.sponsor, fullName: strip(llm.profile.sponsor.fullName) }
+    : det.profile.sponsor;
+  const employer = llm.profile.employer
+    ? { ...llm.profile.employer, legalName: strip(llm.profile.employer.legalName) }
+    : det.profile.employer;
+
+  return { ...llm, profile: { ...llm.profile, applicants, sponsor, employer } };
+}
+
+/**
  * Extract via Haiku, falling back to the deterministic extractor on any failure OR when
- * Haiku finds no applicant (unset > wrong), and backfilling location/nationality Haiku
- * missed. Keyless callers use the deterministic extractor directly and never reach here.
+ * Haiku finds no applicant (unset > wrong). We backfill location/nationality Haiku missed,
+ * then reconcile names + party structure with the cues so the keyed path matches keyless.
+ * Keyless callers use the deterministic extractor directly and never reach here.
  */
 export async function extractMigrationGuarded(submission: string, stream: MigrationStream): Promise<MigrationExtraction> {
   try {
     const llm = await extractMigrationLLM(submission, stream);
-    if (llm.profile.applicants.length > 0) return backfill(llm, submission);
+    if (llm.profile.applicants.length > 0) return reconcile(backfill(llm, submission), submission, stream);
   } catch (err) {
     console.error("extractMigrationLLM failed — deterministic fallback:", err);
   }

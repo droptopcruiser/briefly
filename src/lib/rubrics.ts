@@ -8,10 +8,10 @@ import type { Rubric } from "./types";
 export const SEED_RUBRICS: Rubric[] = [
   {
     id: "immigration-spousal-visa",
-    name: "Spousal Visa Application",
+    name: "Partner of a New Zealander",
     vertical: "Immigration",
     description:
-      "A client seeking a partner/spouse/marriage visa to join or remain with a partner in-country. Involves a relationship, a sponsor, and immigration status.",
+      "A client seeking a Partner of a New Zealander visa to join or remain with a New Zealand citizen or resident partner. Involves a relationship, an NZ-side sponsor, and immigration status.",
     fields: [
       {
         key: "applicant_full_name",

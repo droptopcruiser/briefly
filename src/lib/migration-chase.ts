@@ -32,6 +32,11 @@ export function buildMigrationChase(
   gaps: Gap[],
   opts: { originalSubject?: string | null; streamLabel: string } = { streamLabel: "your application" },
 ): ChaseDraft {
+  // The chase is CLIENT-facing and asks only for DOCUMENTS. Field-kind flags (a character
+  // issue, an eligibility check, an uncertain date) are adviser notes — they live on the
+  // matter page, never in an email to the client, so a "prior overstay" can't leak out.
+  gaps = gaps.filter((g) => g.kind === "document");
+
   const principal = profile.applicants.find((a) => a.role === "principal") ?? profile.applicants[0] ?? null;
   const greetName = principal ? firstName(principal.fullName) : null;
 

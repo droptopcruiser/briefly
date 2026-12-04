@@ -13,6 +13,8 @@
 import type { MigrationProfile, Applicant, Gap } from "./types";
 import type { MigBook, MigItem, NaCond } from "./migration-books";
 import type { MigrationDateSlot } from "./migration-dates";
+import { textFlagGaps, currentStatusStreams } from "./migration-cues";
+import { fillDatesFromText, slotStatus } from "./migration-dates";
 
 // Kept as a local literal (must match MATTER_PARTY_ID in migration.ts) so this module has
 // only type imports and stays unit-testable headlessly.
@@ -62,6 +64,42 @@ function resolveScope(scope: MigItem["scope"], profile: MigrationProfile): Targe
     case "matter":
       return [{ personId: MATTER_PARTY_ID, applicant: null }];
   }
+}
+
+/**
+ * INZ eligibility checks the adviser must weigh — raised from the stream + the stated facts,
+ * never a verdict. These are the "is this even the right application?" flags that a prep tool
+ * should surface before the document chase, e.g. a visitor-visa holder who cannot be granted
+ * a work visa onshore.
+ */
+function inzCheckGaps(book: MigBook, profile: MigrationProfile, submission: string): Gap[] {
+  const out: Gap[] = [];
+  const principal = principalOf(profile);
+
+  // Change-of-status: a visitor-visa holder onshore generally CANNOT be granted a work or
+  // student visa in New Zealand (INZ instructions) — a threshold eligibility question.
+  if ((book.stream === "aewv" || book.stream === "student") && principal?.location === "onshore" && currentStatusStreams(submission).includes("visitor")) {
+    out.push({
+      key: "visitor_change_of_status",
+      label: "Onshore on a visitor visa — change-of-status restriction",
+      kind: "field",
+      reason: "A visitor-visa holder in New Zealand generally cannot be granted a work or student visa onshore. Confirm an exception applies, or that the application must be made offshore.",
+      personId: principal.id,
+    });
+  }
+
+  // Residence: the eligibility PATHWAY is never assumed — confirm the category (Green List
+  // straight-to-residence, work-to-residence, SMC points) before preparing the file.
+  if (book.stream === "resident") {
+    out.push({
+      key: "residence_pathway",
+      label: "Residence eligibility pathway not established",
+      kind: "field",
+      reason: "Confirm the residence category and eligibility (Green List straight-to-residence / work-to-residence / SMC points) — not yet established from the enquiry.",
+    });
+  }
+
+  return out;
 }
 
 function naApplies(na: NaCond | undefined, t: Target, profile: MigrationProfile): boolean {
@@ -122,5 +160,28 @@ export function buildMigrationGaps(
     }
   }
 
-  return { gaps, dateSlots };
+  // A STATED validity date means the document's key detail is already on file — don't also
+  // chase the document itself as "not provided" (e.g. "my passport expires 1 Mar 2027" ⇒
+  // the passport document gap is satisfied). Pair each validity date to its document.
+  const DOC_FOR_DATE: Record<string, string> = {
+    passport_expiry: "passport",
+    current_visa_expiry: "current_visa",
+    police_cert_validity: "police_cert",
+    emedical_validity: "emedical",
+  };
+  const satisfiedByDate = new Set<string>();
+  for (const s of fillDatesFromText(dateSlots, submission, profile)) {
+    const doc = DOC_FOR_DATE[s.itemKey];
+    const st = slotStatus(s);
+    if (doc && (st.state === "set" || st.state === "resolved")) satisfiedByDate.add(`${doc}_${s.personId}`);
+  }
+  const pruned = gaps.filter((g) => !satisfiedByDate.has(g.key));
+
+  // The text-driven flags (character issue · unnamed dependants · uncertain date) and the
+  // INZ eligibility checks ride on EVERY consumer of this function — matter page, Matters
+  // queue and the draft — so a flag can never show in one place and vanish in another.
+  pruned.push(...textFlagGaps(submission, profile.applicants.filter((a) => a.role === "child").length));
+  pruned.push(...inzCheckGaps(book, profile, submission));
+
+  return { gaps: pruned, dateSlots };
 }

@@ -8,7 +8,6 @@ import { getBook } from "./migration-books";
 import { buildMigrationGaps } from "./migration-gaps";
 import { buildMigrationChase } from "./migration-chase";
 import { classifyMigration } from "./migration-classify";
-import { textFlagGaps } from "./migration-cues";
 import { STREAM_LABEL, principalApplicant } from "./migration";
 import type {
   Rubric,
@@ -403,6 +402,32 @@ function scrubMockIdentity(r: PipelineResult, rubricName: string, summary?: stri
   };
 }
 
+/**
+ * The "routed because …" readout — the actual reason, built from the extracted profile, not
+ * a bare repeat of the book name. "names an NZ-citizen partner as sponsor" beats "Partner".
+ */
+function routingCue(stream: MigrationProfile["stream"], migration: MigrationProfile, fallback: string): string {
+  switch (stream) {
+    case "partner": {
+      const s = migration.sponsor;
+      if (s?.status === "nz_citizen") return "names an NZ-citizen partner as the sponsor";
+      if (s?.status === "resident") return "names an NZ-resident partner as the sponsor";
+      if (s) return `names a partner (${s.fullName}) as the sponsor`;
+      return "a Partner-of-a-New-Zealander application";
+    }
+    case "aewv":
+      return migration.employer ? `an accredited-employer job with ${migration.employer.legalName}` : "an accredited-employer (AEWV) application";
+    case "student":
+      return "a student visa / confirmation of enrolment";
+    case "visitor":
+      return migration.sponsor ? `a visitor visa, ${migration.sponsor.fullName} sponsoring family` : "a visitor visa application";
+    case "resident":
+      return "a residence application";
+    default:
+      return fallback;
+  }
+}
+
 export async function augmentWithMigration(
   submission: string,
   result: PipelineResult,
@@ -463,20 +488,19 @@ export async function augmentWithMigration(
     );
   }
 
-  // Book gaps (documents/dates/facts) PLUS the text-driven flags — character issue, unnamed
-  // dependants, uncertain date — computed from the submission so they surface on BOTH the
-  // deterministic and the keyed Haiku path (Haiku extracts parties, not these flags).
-  const gaps = [
-    ...buildMigrationGaps(book, migration, submission).gaps,
-    ...textFlagGaps(submission, migration.applicants.filter((a) => a.role === "child").length),
-  ];
+  // Book gaps now carry the text flags + INZ checks (see buildMigrationGaps), so the stored
+  // gaps match exactly what the matter page and Matters queue recompute later.
+  const gaps = buildMigrationGaps(book, migration, submission).gaps;
   // Stream language only (no demo / "Spousal Visa" copy).
   const streamLabel = STREAM_LABEL[routing.stream];
   const n = migration.applicants.length;
   const summary = `${streamLabel}${n ? ` — ${n} applicant${n > 1 ? "s" : ""}` : ""}${migration.sponsor ? `, sponsor ${migration.sponsor.fullName}` : ""}.`;
   const chase = buildMigrationChase(migration, gaps, { originalSubject: result.emailThread?.subject ?? null, streamLabel });
-  const draftEmail = gaps.length ? { to: result.clientEmail, subject: chase.subject, body: chase.body } : null;
-  const migrationRouting = { status: "routed" as const, streamDetail: migration.streamDetail ?? routing.stream, cue: routing.cue };
+  // A draft is only worth sending when DOCUMENTS are outstanding — field flags are adviser
+  // notes and never form a client chase on their own.
+  const hasDocGaps = gaps.some((g) => g.kind === "document");
+  const draftEmail = hasDocGaps ? { to: result.clientEmail, subject: chase.subject, body: chase.body } : null;
+  const migrationRouting = { status: "routed" as const, streamDetail: migration.streamDetail ?? routing.stream, cue: routingCue(routing.stream, migration, routing.cue) };
   // Attribute the matter to the PRINCIPAL (so Clients/notifications name the person),
   // and capture a stated contact email so the client record upserts on ingest.
   const principal = principalApplicant(migration);
