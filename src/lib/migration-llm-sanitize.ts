@@ -122,7 +122,7 @@ export function sanitizeLlm(data: LlmOut, submission: string, stream: MigrationS
   }
 
   let employer: Employer | null = null;
-  if (stream === "aewv" && data.employer?.legal_name?.trim()) {
+  if ((stream === "aewv" || stream === "resident") && data.employer?.legal_name?.trim()) {
     employer = { id: "emp", legalName: data.employer.legal_name.trim(), accreditationStatus: "unknown", ...(data.employer.nzbn?.trim() ? { nzbn: data.employer.nzbn.trim() } : {}) };
   }
 

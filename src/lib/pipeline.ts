@@ -495,7 +495,9 @@ export async function augmentWithMigration(
   const streamLabel = STREAM_LABEL[routing.stream];
   const n = migration.applicants.length;
   const summary = `${streamLabel}${n ? ` — ${n} applicant${n > 1 ? "s" : ""}` : ""}${migration.sponsor ? `, sponsor ${migration.sponsor.fullName}` : ""}.`;
-  const chase = buildMigrationChase(migration, gaps, { originalSubject: result.emailThread?.subject ?? null, streamLabel });
+  // Greet the writer: the sponsor on a sponsor-led visitor matter (Mei), else the principal.
+  const writer = routing.stream === "visitor" && migration.sponsor ? migration.sponsor.fullName : principalApplicant(migration)?.fullName ?? null;
+  const chase = buildMigrationChase(migration, gaps, { originalSubject: result.emailThread?.subject ?? null, streamLabel, greetName: writer ? writer.trim().split(/\s+/)[0] : undefined });
   // A draft is only worth sending when DOCUMENTS are outstanding — field flags are adviser
   // notes and never form a client chase on their own.
   const hasDocGaps = gaps.some((g) => g.kind === "document");

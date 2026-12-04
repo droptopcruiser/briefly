@@ -145,12 +145,16 @@ export function reconcile(llm: MigrationExtraction, submission: string, stream: 
 
   const det = extractMigration(submission, stream);
   const applicants = llm.profile.applicants.map((a) => ({ ...a, fullName: strip(a.fullName) }));
-  const have = new Set(applicants.map((a) => first(a.fullName)));
-  // Append people the cues found but Haiku missed (keep the cue's role; reindex the id).
+  // Dedup key: first name for real people (Haiku "Grace Smith" vs cue "Grace"); FULL name for
+  // placeholder dependants ("Dependent child 1" vs "…2") so the count isn't collapsed to one.
+  const key = (a: { fullName: string }) => (/^dependent child \d+$/i.test(a.fullName) ? a.fullName.toLowerCase() : first(a.fullName));
+  const have = new Set(applicants.map(key));
+  // Append people the cues found but Haiku missed — a dropped spouse AND the stated-but-
+  // unnamed children (keep the cue's role; reindex the id).
   for (const d of det.profile.applicants) {
-    if (first(d.fullName) && !have.has(first(d.fullName))) {
+    if (key(d) && !have.has(key(d))) {
       applicants.push({ ...d, id: `a${applicants.length + 1}` });
-      have.add(first(d.fullName));
+      have.add(key(d));
     }
   }
   const sponsor = llm.profile.sponsor

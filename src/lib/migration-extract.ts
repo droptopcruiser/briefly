@@ -31,7 +31,7 @@ import type {
 import {
   locationOf, nationalityOf, principalNameOf, spouseNameOf, childNamesOf, employerNameOf,
   isApplyingCue, notApplyingCue, nzStatusOf, NZ_STATUS,
-  parentsOf, writerIsSponsorCue, textFlagGaps,
+  parentsOf, writerIsSponsorCue, textFlagGaps, dependantCountOf,
 } from "./migration-cues";
 export { locationOf as locationFromText, nationalityOf as nationalityFromText } from "./migration-cues";
 
@@ -146,18 +146,25 @@ export function extractMigration(submission: string, forceStream?: MigrationStre
       if (depName) applicants.push({ id: `a${applicants.length + 1}`, role: "partner", fullName: depName, location: "unknown" });
     }
 
-    // Children: only when named (rule 6).
+    // Children: named ones first …
     for (const name of childNamesOf(text)) {
       applicants.push({ id: `a${applicants.length + 1}`, role: "child", fullName: name, location: "unknown" });
     }
+    // … then a placeholder per STATED-but-unnamed dependant ("partner Grace and 2 kids"), so
+    // the family is represented (each needs a passport etc.) without inventing a name. The
+    // placeholder name is a clear "needs a name" label and never leads a matter title.
+    const namedChildren = applicants.filter((a) => a.role === "child").length;
+    for (let k = namedChildren; k < dependantCountOf(text); k++) {
+      applicants.push({ id: `a${applicants.length + 1}`, role: "child", fullName: `Dependent child ${k + 1}`, location: "unknown" });
+    }
   }
 
-  // The text-driven flags (character issue · unnamed dependants · uncertain date) come from
-  // the shared cue module, so they fire identically on the keyed (Haiku) path downstream.
-  gaps.push(...textFlagGaps(text, applicants.filter((a) => a.role === "child").length));
+  // The text-driven flags (character · unnamed dependants · uncertain date) come from the
+  // shared cue module, so they fire identically on the keyed (Haiku) path downstream.
+  gaps.push(...textFlagGaps(text, { applicants, sponsor }));
 
-  // Employer only exists on AEWV, and only when one is actually named.
-  const empName = stream === "aewv" ? employerNameOf(text) : null;
+  // A named employer — on AEWV and on residence (a work-to-residence file still has one).
+  const empName = stream === "aewv" || stream === "resident" ? employerNameOf(text) : null;
   if (empName) {
     employer = { id: "emp", legalName: empName, accreditationStatus: "unknown" };
   }

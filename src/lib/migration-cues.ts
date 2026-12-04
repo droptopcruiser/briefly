@@ -123,10 +123,32 @@ export function writerIsSponsorCue(text: string): boolean {
 
 /** A prior overstay / refusal / deportation — a character issue for the adviser. */
 export function characterIssueOf(text: string): string | null {
-  if (/\boverstay(?:ed|ing)?\b/i.test(text)) return "Prior overstay disclosed";
-  if (/\b(?:visa|application)\s+(?:was\s+)?(?:declined|refused|rejected)\b|\brefus(?:al|ed)\b/i.test(text)) return "Prior visa refusal disclosed";
-  if (/\bdeport(?:ed|ation)?\b|\bremoved from\b/i.test(text)) return "Prior deportation / removal disclosed";
+  const sentOf = (re: RegExp) => text.split(/(?<=[.!?])\s+|\n+/).find((s) => re.test(s)) ?? "";
+  if (/\boverstay(?:ed|ing)?\b/i.test(text)) {
+    const s = sentOf(/overstay/i);
+    const dur = s.match(/\b(\d+\s*(?:day|week|month|year)s?)\b/i)?.[1];
+    const yr = s.match(/\b((?:19|20)\d{2})\b/)?.[1];
+    return dur || yr ? `overstayed${dur ? ` ${dur}` : ""}${yr ? ` in ${yr}` : ""}` : "prior overstay disclosed";
+  }
+  if (/\b(?:visa|application)\s+(?:was\s+)?(?:declined|refused|rejected)\b|\brefus(?:al|ed)\b/i.test(text)) {
+    const s = sentOf(/declined|refused|rejected|refus/i);
+    const yr = s.match(/\b((?:19|20)\d{2})\b/)?.[1];
+    return `prior visa refusal${yr ? ` (${yr})` : ""}`;
+  }
+  if (/\bdeport(?:ed|ation)?\b|\bremoved from\b/i.test(text)) {
+    const s = sentOf(/deport|removed from/i);
+    const yr = s.match(/\b((?:19|20)\d{2})\b/)?.[1];
+    return `prior deportation / removal${yr ? ` (${yr})` : ""}`;
+  }
   return null;
+}
+
+/** The number of dependants stated as a bare count ("2 kids", "three children"), or 0. */
+export function dependantCountOf(text: string): number {
+  const m = text.match(/\b(one|two|three|four|five|six|\d+)\s+(?:kids|children|child|dependents?|dependants?)\b/i);
+  if (!m) return 0;
+  const words: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6 };
+  return words[m[1].toLowerCase()] ?? (parseInt(m[1], 10) || 0);
 }
 
 /**
@@ -138,25 +160,47 @@ export function characterIssueOf(text: string): string | null {
  * Used by BOTH extractMigration and augmentWithMigration so the flags reach the UI on keyed
  * prod too, where Haiku does the extraction and wouldn't produce them otherwise.
  */
-export function textFlagGaps(text: string, namedChildCount = 0): Gap[] {
+export interface FlagContext {
+  applicants: { id: string; fullName: string; role: string }[];
+  sponsor?: { id: string; fullName: string } | null;
+}
+
+export function textFlagGaps(text: string, ctx: FlagContext): Gap[] {
   const out: Gap[] = [];
+  const applicants = ctx.applicants ?? [];
+  const named: NamedParty[] = applicants.map((a) => ({ id: a.id, fullName: a.fullName }));
+  const principal = applicants.find((a) => a.role === "principal") ?? applicants[0] ?? null;
+  // Bind a flag to the person its sentence is about; fall back to the principal, so a
+  // character/eligibility flag is never an "Unassigned" orphan.
+  const bind = (span: string) => bindPersonInSpan(span, named, applicants.length) ?? principal?.id ?? undefined;
+  const sentOf = (re: RegExp) => text.split(/(?<=[.!?])\s+|\n+/).find((s) => re.test(s)) ?? text;
 
-  // Prior overstay / refusal / deportation — a character matter the adviser must weigh.
+  // Prior overstay / refusal / deportation — a character matter, with its specifics, bound
+  // to the person it concerns (Arjun's overstay to Arjun, the parents' to the principal).
   const character = characterIssueOf(text);
-  if (character)
-    out.push({ key: "character_issue", label: `Character: ${character}`, kind: "field", reason: "Raised in the enquiry — assess against character requirements before lodging." });
+  if (character) {
+    const s = sentOf(/overstay|declined|refused|rejected|refus|deport|removed from/i);
+    const pid = bind(s);
+    out.push({ key: "character_issue", label: `Character — ${character}`, kind: "field", reason: `Raised in the enquiry (“${s.trim()}”) — assess against character requirements before lodging.`, ...(pid ? { personId: pid } : {}) });
+  }
 
-  // "two kids / 2 children" with no names → identify each; never fabricate applicants.
-  if (/\b(two|three|four|\d+)\s+(?:kids|children|dependents?)\b/i.test(text) && namedChildCount === 0)
-    out.push({ key: "dependents_not_identified", label: "Dependants not identified", kind: "field", reason: "Children mentioned but not named — identify each to scope their documents." });
+  // Dependants stated only as a count ("2 kids") beyond the children we actually hold —
+  // file-level, never a fake applicant.
+  const childCount = applicants.filter((a) => a.role === "child").length;
+  const stated = dependantCountOf(text);
+  if (stated > childCount)
+    out.push({ key: "dependents_not_identified", label: `${stated - childCount} dependant${stated - childCount > 1 ? "s" : ""} not yet named`, kind: "field", reason: "Children mentioned as a count but not named — identify each to scope their documents.", personId: "matter" });
 
-  // A date the client themselves is unsure of ("May 2026? or 2027 not sure") — confirm,
-  // never pick. One follow-up question; no value is stored on any slot.
-  // Split on sentence enders but NOT a lone "?" (so "May 2026? or 2027 not sure" stays one
-  // clause and the adviser sees both candidates, not just the trailing fragment).
+  // A date the client themselves is unsure of → a SPECIFIC follow-up naming the field and
+  // the two candidate values ("Confirm passport expiry: May 2026 or 2027?"), bound to the
+  // owner. Split on sentence enders but NOT a lone "?" so both candidates stay in one clause.
   for (const s of text.split(/(?<=[.!])\s+|\n+/)) {
     if (/\b(?:\?\s*or\b|or\s+\d{4}\b.*\bnot sure\b|not sure which)\b/i.test(s) && /\d{4}/.test(s)) {
-      out.push({ key: "clarify_uncertain_date", label: "Confirm an uncertain date with the client", kind: "field", reason: `Two possible values given — confirm before relying on either: “${s.trim()}”` });
+      const field = /passport/i.test(s) ? "passport expiry" : /visa/i.test(s) ? "visa expiry" : /medical/i.test(s) ? "medical date" : /police/i.test(s) ? "police certificate date" : "the date";
+      const cands = [...new Set([...s.matchAll(/([A-Z][a-z]+ \d{4}|\b\d{4}\b)/g)].map((m) => m[1].trim()))].slice(0, 2);
+      const label = cands.length >= 2 ? `Confirm ${field}: ${cands[0]} or ${cands[1]}?` : `Confirm ${field} with the client`;
+      const pid = bind(s);
+      out.push({ key: "clarify_uncertain_date", label, kind: "field", reason: `Two possible values given — confirm before relying on either: “${s.trim()}”`, ...(pid ? { personId: pid } : {}) });
       break;
     }
   }

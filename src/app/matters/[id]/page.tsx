@@ -1204,7 +1204,10 @@ function buildPersonProfiles(
     const sp = profile.sponsor;
     const status = sp.status === "nz_citizen" ? "NZ citizen" : sp.status === "resident" ? "NZ resident" : null;
     const identity = [idLine("Full name", sp.fullName, null), idLine("Status", status, factSource(sp.id, "Sponsor status"))].filter((x): x is IdLine => x !== null);
-    out.push({ id: sp.id, name: sp.fullName, heading: "Sponsor · NZ partner", identity, dates: datesFor(sp.id), files: filesFor(sp.id), outstanding: outstandingFor(sp.id) });
+    // "NZ partner" only fits the partner stream; a visitor-matter sponsor is the family member
+    // who wrote in (e.g. the daughter sponsoring her parents), so label it plainly "Sponsor".
+    const sponsorHeading = profile.stream === "partner" ? "Sponsor · NZ partner" : "Sponsor";
+    out.push({ id: sp.id, name: sp.fullName, heading: sponsorHeading, identity, dates: datesFor(sp.id), files: filesFor(sp.id), outstanding: outstandingFor(sp.id) });
   }
   if (profile.employer) {
     const e = profile.employer;

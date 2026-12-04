@@ -84,6 +84,15 @@ function shortItem(itemKey: string): string {
   return SHORT_ITEM[itemKey] ?? itemKey.replace(/_/g, " ");
 }
 
+/** A compact, card-ready label for an adviser flag (field-kind gap). */
+function shortFlag(g: Gap): string {
+  if (g.key === "character_issue") return g.label.replace(/^Character\s*[—:]\s*/i, "Character: ");
+  if (g.key === "visitor_change_of_status") return "Visitor→work change-of-status";
+  if (g.key === "residence_pathway") return "Residence pathway to confirm";
+  if (g.key.startsWith("clarify_")) return g.label.replace(/\?$/, "");
+  return g.label;
+}
+
 /** Build the (filled) date slots for a migration matter — cited spans only, never guessed. */
 function slotsFor(matter: Matter, profile: MigrationProfile): MigrationDateSlot[] {
   const book = getBook(profile.stream);
@@ -253,6 +262,23 @@ export function computeMigrationUrgency(
           signals.push(`${personName(profile, x.s.personId)} ${shortItem(x.s.itemKey)}: ${x.st.candidates.map((c) => c.value).join(" vs ")}`);
       }
     }
+  }
+
+  // --- Rule 5.5: an adviser FLAG that needs a human eye — a character issue, a change-of-
+  // status restriction, an eligibility pathway, a date to confirm. Surfaced on the card so
+  // the queue never hides "prior overstay" behind a bare "N items outstanding". Serious
+  // flags (character / change-of-status / a date to confirm) lift the matter to "review".
+  const flagGaps = gaps.filter((g) => g.kind === "field");
+  if (!rule && flagGaps.length > 0) {
+    const serious = flagGaps.filter((g) => g.key === "character_issue" || g.key === "visitor_change_of_status" || g.key.startsWith("clarify_"));
+    const docCount = gaps.filter((g) => g.kind === "document").length;
+    const lead = shortFlag(serious[0] ?? flagGaps[0]);
+    const more = flagGaps.length - 1;
+    rule = 6;
+    priority = serious.length ? "review" : "waiting";
+    reason = `${lead}${more > 0 ? ` (+${more} more)` : ""}${docCount ? ` · ${docCount} outstanding` : ""}`;
+    signals.unshift(`Flags: ${flagGaps.map(shortFlag).join("; ")}`);
+    if (docCount) signals.push(`${docCount} document${docCount === 1 ? "" : "s"} outstanding`);
   }
 
   // --- Rule 6: plain readiness — count outstanding, list them in the signals --

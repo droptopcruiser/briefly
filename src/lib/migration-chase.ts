@@ -30,15 +30,17 @@ function firstName(full: string): string {
 export function buildMigrationChase(
   profile: MigrationProfile,
   gaps: Gap[],
-  opts: { originalSubject?: string | null; streamLabel: string } = { streamLabel: "your application" },
+  opts: { originalSubject?: string | null; streamLabel: string; greetName?: string } = { streamLabel: "your application" },
 ): ChaseDraft {
   // The chase is CLIENT-facing and asks only for DOCUMENTS. Field-kind flags (a character
   // issue, an eligibility check, an uncertain date) are adviser notes — they live on the
   // matter page, never in an email to the client, so a "prior overstay" can't leak out.
   gaps = gaps.filter((g) => g.kind === "document");
 
+  // Greet the person who wrote in — the sponsor on a sponsor-led family matter (Mei), else
+  // the principal. The caller passes greetName; fall back to the principal.
   const principal = profile.applicants.find((a) => a.role === "principal") ?? profile.applicants[0] ?? null;
-  const greetName = principal ? firstName(principal.fullName) : null;
+  const greetName = opts.greetName?.trim() || (principal ? firstName(principal.fullName) : null);
 
   const lines: string[] = [];
   lines.push(greetName ? `Hi ${greetName},` : "Hi,");
